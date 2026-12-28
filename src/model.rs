@@ -1,0 +1,815 @@
+use chrono::{DateTime, Local, TimeZone};
+use quick_xml::events::Event;
+use quick_xml::Reader;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const MAX_ITEMS: usize = 100;
+const MAX_DISMISSED: usize = 500;
+const FILETIME_UNIX_EPOCH: i64 = 116_444_736_000_000_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NotifKind {
+    Approval,
+    Finished,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotifItem {
+    pub key: String,
+    pub app_id: String,
+    pub kind: NotifKind,
+    pub badge: String,
+    pub title: String,
+    pub body: String,
+    pub conversation_hint: Option<String>,
+    pub arrival_unix_secs: i64,
+    pub arrival_filetime: i64,
+    #[serde(default)]
+    pub read: bool,
+    #[serde(default)]
+    pub conversation_id: Option<String>,
+    #[serde(default)]
+    pub manual_unread_floor: i64,
+}
+
+impl NotifItem {
+    pub fn is_antigravity(&self) -> bool {
+        self.app_id.to_ascii_lowercase().contains("antigravity")
+    }
+
+    pub fn apply_conversation_hint(&mut self, hint: String) -> bool {
+        let trimmed = hint.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let changed = self.conversation_hint.as_deref() != Some(trimmed);
+        self.conversation_hint = Some(trimmed.to_string());
+        if self.kind == NotifKind::Approval
+            && (self.title == "请求授权" || self.title.starts_with("请求授权 · "))
+        {
+            let next_title = format!("请求授权 · {trimmed}");
+            if self.title != next_title {
+                self.title = next_title;
+                return true;
+            }
+        }
+        changed
+    }
+
+    pub fn apply_conversation_info(
+        &mut self,
+        conv_id: Option<String>,
+        hint: Option<String>,
+    ) -> bool {
+        let mut changed = false;
+        if let Some(id) = conv_id {
+            let trimmed = id.trim();
+            if !trimmed.is_empty() && self.conversation_id.as_deref() != Some(trimmed) {
+                self.conversation_id = Some(trimmed.to_string());
+                changed = true;
+            }
+        }
+        if let Some(h) = hint {
+            if self.apply_conversation_hint(h) {
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    #[serde(default = "default_true")]
+    pub topmost: bool,
+    #[serde(default = "default_true")]
+    pub auto_jump_conversation: bool,
+    #[serde(default = "default_jump_enter_delay_ms")]
+    pub jump_enter_delay_ms: u64,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_jump_enter_delay_ms() -> u64 {
+    1200
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            x: None,
+            y: None,
+            width: None,
+            height: None,
+            topmost: true,
+            auto_jump_conversation: true,
+            jump_enter_delay_ms: default_jump_enter_delay_ms(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HistoryStore {
+    #[serde(default)]
+    pub items: Vec<NotifItem>,
+    #[serde(default)]
+    pub dismissed_keys: Vec<String>,
+}
+
+impl HistoryStore {
+    /// Merges newly fetched notifications into history.
+    /// Returns `true` if at least one new item was inserted.
+    pub fn merge_fetched(&mut self, fetched: Vec<NotifItem>) -> bool {
+        let dismissed: HashSet<&str> = self.dismissed_keys.iter().map(String::as_str).collect();
+        let mut existing: HashSet<String> = self.items.iter().map(|i| i.key.clone()).collect();
+        let mut changed = false;
+
+        for item in fetched {
+            if !item.is_antigravity() || dismissed.contains(item.key.as_str()) {
+                continue;
+            }
+            if existing.insert(item.key.clone()) {
+                self.items.push(item);
+                changed = true;
+            }
+        }
+
+        if changed {
+            self.items
+                .sort_by(|a, b| b.arrival_filetime.cmp(&a.arrival_filetime));
+            if self.items.len() > MAX_ITEMS {
+                self.items.truncate(MAX_ITEMS);
+            }
+        }
+
+        changed
+    }
+
+    pub fn dismiss(&mut self, key: &str) -> bool {
+        let before = self.items.len();
+        self.items.retain(|i| i.key != key);
+        if self.items.len() != before {
+            self.push_dismissed(key.to_string());
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn clear_visible(&mut self) -> bool {
+        if self.items.is_empty() {
+            return false;
+        }
+        let removed: Vec<String> = self.items.drain(..).map(|i| i.key).collect();
+        for key in removed {
+            self.push_dismissed(key);
+        }
+        true
+    }
+
+    pub fn mark_read_single(&mut self, key: &str) -> bool {
+        for item in &mut self.items {
+            if item.key == key {
+                if !item.read || item.manual_unread_floor != 0 {
+                    item.read = true;
+                    item.manual_unread_floor = 0;
+                    return true;
+                }
+                return false;
+            }
+        }
+        false
+    }
+
+    pub fn mark_all_read(&mut self) -> bool {
+        let mut changed = false;
+        for item in &mut self.items {
+            if !item.read || item.manual_unread_floor != 0 {
+                item.read = true;
+                item.manual_unread_floor = 0;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub fn toggle_read_with_view_floor(
+        &mut self,
+        key: &str,
+        current_view_secs: Option<i64>,
+    ) -> Option<bool> {
+        for item in &mut self.items {
+            if item.key == key {
+                if item.read {
+                    item.read = false;
+                    item.manual_unread_floor =
+                        current_view_secs.unwrap_or(0).max(item.arrival_unix_secs);
+                } else {
+                    item.read = true;
+                    item.manual_unread_floor = 0;
+                }
+                return Some(item.read);
+            }
+        }
+        None
+    }
+
+    pub fn set_conversation_info(
+        &mut self,
+        key: &str,
+        conv_id: Option<String>,
+        hint: Option<String>,
+    ) -> bool {
+        for item in &mut self.items {
+            if item.key == key {
+                return item.apply_conversation_info(conv_id, hint);
+            }
+        }
+        false
+    }
+
+    pub fn sync_read_from_view_times<F>(&mut self, lookup_view_secs: F) -> bool
+    where
+        F: Fn(&str) -> Option<i64>,
+    {
+        let mut changed = false;
+        for item in &mut self.items {
+            if item.read || !item.is_antigravity() {
+                continue;
+            }
+            let Some(conv_id) = item.conversation_id.as_deref() else {
+                continue;
+            };
+            let Some(view_secs) = lookup_view_secs(conv_id) else {
+                continue;
+            };
+            let should_mark_read = if item.manual_unread_floor > 0 {
+                view_secs > item.manual_unread_floor
+            } else {
+                view_secs >= item.arrival_unix_secs
+            };
+            if should_mark_read {
+                item.read = true;
+                item.manual_unread_floor = 0;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn push_dismissed(&mut self, key: String) {
+        if !self.dismissed_keys.iter().any(|k| k == &key) {
+            self.dismissed_keys.push(key);
+            if self.dismissed_keys.len() > MAX_DISMISSED {
+                let drain_count = self.dismissed_keys.len() - MAX_DISMISSED;
+                self.dismissed_keys.drain(0..drain_count);
+            }
+        }
+    }
+}
+
+fn legacy_app_data_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("agy-notif-bar"))
+}
+
+pub fn resolve_portable_data_dir(exe_path: &Path) -> PathBuf {
+    if let Some(profile_dir) = exe_path.parent() {
+        let profile_name = profile_dir.file_name().and_then(|n| n.to_str());
+        if matches!(profile_name, Some("release") | Some("debug")) {
+            if let Some(target_dir) = profile_dir.parent() {
+                if target_dir.file_name().and_then(|n| n.to_str()) == Some("target") {
+                    if let Some(project_root) = target_dir.parent() {
+                        if project_root.join("Cargo.toml").is_file() {
+                            return project_root.to_path_buf();
+                        }
+                    }
+                }
+            }
+        }
+        return profile_dir.to_path_buf();
+    }
+    PathBuf::from(".")
+}
+
+pub fn app_data_dir() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        return resolve_portable_data_dir(&exe);
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+pub fn config_path() -> PathBuf {
+    app_data_dir().join("config.json")
+}
+
+pub fn history_path() -> PathBuf {
+    app_data_dir().join("history.json")
+}
+
+fn migrate_legacy_file_if_needed(target: &Path, filename: &str) {
+    if target.exists() {
+        return;
+    }
+    let Some(legacy_dir) = legacy_app_data_dir() else {
+        return;
+    };
+    let legacy_path = legacy_dir.join(filename);
+    if legacy_path == target || !legacy_path.is_file() {
+        return;
+    }
+    if let Ok(bytes) = fs::read(&legacy_path) {
+        let _ = atomic_write(target, &bytes);
+    }
+}
+
+fn atomic_write(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, content)?;
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+    fs::rename(&tmp, path)
+}
+
+pub fn load_config() -> AppConfig {
+    let path = config_path();
+    migrate_legacy_file_if_needed(&path, "config.json");
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_config(cfg: &AppConfig) {
+    if let Ok(json) = serde_json::to_vec_pretty(cfg) {
+        let _ = atomic_write(&config_path(), &json);
+    }
+}
+
+pub fn load_history() -> HistoryStore {
+    let path = history_path();
+    migrate_legacy_file_if_needed(&path, "history.json");
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_history(store: &HistoryStore) {
+    if let Ok(json) = serde_json::to_vec_pretty(store) {
+        let _ = atomic_write(&history_path(), &json);
+    }
+}
+
+pub fn parse_toast_xml(xml: &str) -> Vec<String> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(false);
+    let mut in_text = false;
+    let mut current = String::new();
+    let mut results = Vec::new();
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => {
+                if e.local_name().as_ref().eq_ignore_ascii_case(b"text") {
+                    in_text = true;
+                    current.clear();
+                }
+            }
+            Ok(Event::End(ref e)) => {
+                if e.local_name().as_ref().eq_ignore_ascii_case(b"text") && in_text {
+                    in_text = false;
+                    let trimmed = current.trim();
+                    if !trimmed.is_empty() {
+                        results.push(trimmed.to_string());
+                    }
+                    current.clear();
+                }
+            }
+            Ok(Event::Text(e)) if in_text => {
+                if let Ok(decoded) = e.unescape() {
+                    current.push_str(&decoded);
+                }
+            }
+            Ok(Event::CData(e)) if in_text => {
+                if let Ok(s) = std::str::from_utf8(e.as_ref()) {
+                    current.push_str(s);
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => break,
+            _ => {}
+        }
+    }
+
+    results
+}
+
+fn collapse_whitespace(input: &str) -> String {
+    input.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn short_app_name(app_id: &str) -> String {
+    if app_id.is_empty() {
+        return "系统".to_string();
+    }
+    let last_dot = app_id.rsplit('.').next().unwrap_or(app_id);
+    let last_bang = last_dot.rsplit('!').next().unwrap_or(last_dot);
+    let trimmed = last_bang.trim();
+    if trimmed.is_empty() {
+        "系统".to_string()
+    } else if trimmed.chars().count() > 14 {
+        trimmed.chars().take(12).collect::<String>() + "…"
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn filetime_to_unix_secs(ft: i64) -> i64 {
+    if ft <= FILETIME_UNIX_EPOCH {
+        0
+    } else {
+        (ft - FILETIME_UNIX_EPOCH) / 10_000_000
+    }
+}
+
+pub fn classify_notification(
+    app_id: &str,
+    texts: Vec<String>,
+    id: i64,
+    tag: &str,
+    arrival_filetime: i64,
+) -> NotifItem {
+    let key = if !tag.is_empty() {
+        format!("{app_id}:{tag}")
+    } else {
+        format!("{app_id}:{id}:{arrival_filetime}")
+    };
+    let arrival_unix_secs = filetime_to_unix_secs(arrival_filetime);
+
+    let first = texts.first().map(String::as_str).unwrap_or("");
+    let first_lower = first.to_ascii_lowercase();
+    let is_agy = app_id.to_ascii_lowercase().contains("antigravity");
+
+    if is_agy {
+        let is_approval = first.contains("授权")
+            || first_lower.contains("approval")
+            || first_lower.contains("permission")
+            || first_lower.contains("confirm")
+            || first_lower.contains("allow");
+
+        if is_approval {
+            let raw_body = if texts.len() > 1 {
+                texts[1..].join("\n")
+            } else {
+                first.to_string()
+            };
+            let body = collapse_whitespace(&raw_body);
+            return NotifItem {
+                key,
+                app_id: app_id.to_string(),
+                kind: NotifKind::Approval,
+                badge: "待审批".to_string(),
+                title: "请求授权".to_string(),
+                body,
+                conversation_hint: None,
+                arrival_unix_secs,
+                arrival_filetime,
+                read: false,
+                conversation_id: None,
+                manual_unread_floor: 0,
+            };
+        }
+
+        if let Some(finished_line) = texts
+            .iter()
+            .find(|t| t.starts_with("Agent finished:") || t.contains("已完成"))
+        {
+            let hint = finished_line
+                .strip_prefix("Agent finished:")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let title = hint
+                .clone()
+                .unwrap_or_else(|| finished_line.trim().to_string());
+            return NotifItem {
+                key,
+                app_id: app_id.to_string(),
+                kind: NotifKind::Finished,
+                badge: "已完成".to_string(),
+                title,
+                body: "会话已完成，点击跳转对话".to_string(),
+                conversation_hint: hint,
+                arrival_unix_secs,
+                arrival_filetime,
+                read: false,
+                conversation_id: None,
+                manual_unread_floor: 0,
+            };
+        }
+
+        let title = if !first.is_empty() {
+            first.to_string()
+        } else {
+            "Antigravity 通知".to_string()
+        };
+        let body = if texts.len() > 1 {
+            collapse_whitespace(&texts[1..].join("\n"))
+        } else {
+            String::new()
+        };
+        return NotifItem {
+            key,
+            app_id: app_id.to_string(),
+            kind: NotifKind::Other,
+            badge: "反重力".to_string(),
+            title,
+            body,
+            conversation_hint: None,
+            arrival_unix_secs,
+            arrival_filetime,
+            read: false,
+            conversation_id: None,
+            manual_unread_floor: 0,
+        };
+    }
+
+    let badge = short_app_name(app_id);
+    let title = if !first.is_empty() {
+        first.to_string()
+    } else {
+        badge.clone()
+    };
+    let body = if texts.len() > 1 {
+        collapse_whitespace(&texts[1..].join("\n"))
+    } else {
+        String::new()
+    };
+
+    NotifItem {
+        key,
+        app_id: app_id.to_string(),
+        kind: NotifKind::Other,
+        badge,
+        title,
+        body,
+        conversation_hint: None,
+        arrival_unix_secs,
+        arrival_filetime,
+        read: false,
+        conversation_id: None,
+        manual_unread_floor: 0,
+    }
+}
+
+pub fn format_relative_time(unix_secs: i64, now_secs: i64) -> String {
+    if unix_secs <= 0 {
+        return "未知".to_string();
+    }
+    let diff = now_secs.saturating_sub(unix_secs);
+    if diff < 60 {
+        return "刚刚".to_string();
+    }
+    if diff < 3600 {
+        return format!("{}分钟前", diff / 60);
+    }
+    if diff < 86400 {
+        return format!("{}小时前", diff / 3600);
+    }
+
+    let dt: Option<DateTime<Local>> = Local.timestamp_opt(unix_secs, 0).single();
+    let now_dt: Option<DateTime<Local>> = Local.timestamp_opt(now_secs, 0).single();
+    if let (Some(dt), Some(now_dt)) = (dt, now_dt) {
+        let days = (now_dt.date_naive() - dt.date_naive()).num_days();
+        if days == 1 {
+            return format!("昨天 {}", dt.format("%H:%M"));
+        }
+        return dt.format("%m-%d %H:%M").to_string();
+    }
+    format!("{}天前", diff / 86400)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_finished_toast() {
+        let xml = "<toast>\r\n <visual>\r\n  <binding template=\"ToastGeneric\">\r\n   <text>Antigravity</text>\r\n   <text>Agent finished: 制作反重力监控悬浮窗</text>\r\n  </binding>\r\n </visual>\r\n <audio silent=\"true\"/>\r\n</toast>";
+        let texts = parse_toast_xml(xml);
+        assert_eq!(texts, vec!["Antigravity", "Agent finished: 制作反重力监控悬浮窗"]);
+        let item = classify_notification(
+            "electron.app.Antigravity",
+            texts,
+            1099,
+            "cecc8859",
+            134_429_265_309_689_373,
+        );
+        assert_eq!(item.kind, NotifKind::Finished);
+        assert_eq!(item.badge, "已完成");
+        assert_eq!(item.title, "制作反重力监控悬浮窗");
+        assert_eq!(item.conversation_hint.as_deref(), Some("制作反重力监控悬浮窗"));
+        assert_eq!(item.key, "electron.app.Antigravity:cecc8859");
+    }
+
+    #[test]
+    fn parse_approval_toast_with_entities() {
+        let xml = "<toast><visual><binding template=\"ToastGeneric\"><text>请求您授权：</text><text>echo a &gt; &quot;b.txt&quot; &amp; c</text></binding></visual></toast>";
+        let texts = parse_toast_xml(xml);
+        assert_eq!(texts, vec!["请求您授权：", "echo a > \"b.txt\" & c"]);
+        let item = classify_notification(
+            "electron.app.Antigravity",
+            texts,
+            1068,
+            "6682733c",
+            134_428_668_961_150_000,
+        );
+        assert_eq!(item.kind, NotifKind::Approval);
+        assert_eq!(item.badge, "待审批");
+        assert_eq!(item.title, "请求授权");
+        assert_eq!(item.body, "echo a > \"b.txt\" & c");
+    }
+
+    #[test]
+    fn merge_dedupes_and_respects_dismissed() {
+        let mut store = HistoryStore::default();
+        let a = classify_notification(
+            "electron.app.Antigravity",
+            vec!["Antigravity".into(), "Agent finished: A".into()],
+            1,
+            "t1",
+            FILETIME_UNIX_EPOCH + 100 * 10_000_000,
+        );
+        let b = classify_notification(
+            "electron.app.Antigravity",
+            vec!["请求您授权：".into(), "cargo test".into()],
+            2,
+            "t2",
+            FILETIME_UNIX_EPOCH + 200 * 10_000_000,
+        );
+        assert!(store.merge_fetched(vec![a.clone(), b.clone()]));
+        assert_eq!(store.items.len(), 2);
+        assert_eq!(store.items[0].key, b.key);
+
+        // Re-merging same items reports no change
+        assert!(!store.merge_fetched(vec![a.clone(), b.clone()]));
+
+        // Dismiss b and ensure re-fetch does not bring it back
+        assert!(store.dismiss(&b.key));
+        assert!(!store.merge_fetched(vec![a, b]));
+        assert_eq!(store.items.len(), 1);
+    }
+
+    #[test]
+    fn relative_time_formatting() {
+        assert_eq!(format_relative_time(1000, 1020), "刚刚");
+        assert_eq!(format_relative_time(1000, 1000 + 5 * 60), "5分钟前");
+        assert_eq!(format_relative_time(1000, 1000 + 3 * 3600), "3小时前");
+    }
+
+    #[test]
+    fn mark_read_single_marks_clicked_item_only() {
+        let mut store = HistoryStore::default();
+        let oldest = classify_notification(
+            "electron.app.Antigravity",
+            vec!["Antigravity".into(), "Agent finished: Old".into()],
+            1,
+            "k1",
+            FILETIME_UNIX_EPOCH + 100 * 10_000_000,
+        );
+        let mid = classify_notification(
+            "electron.app.Antigravity",
+            vec!["Antigravity".into(), "Agent finished: Mid".into()],
+            2,
+            "k2",
+            FILETIME_UNIX_EPOCH + 200 * 10_000_000,
+        );
+        let newest = classify_notification(
+            "electron.app.Antigravity",
+            vec!["Antigravity".into(), "Agent finished: New".into()],
+            3,
+            "k3",
+            FILETIME_UNIX_EPOCH + 300 * 10_000_000,
+        );
+        assert!(store.merge_fetched(vec![oldest, mid.clone(), newest]));
+        assert!(store.items.iter().all(|i| !i.read));
+
+        assert!(store.mark_read_single(&mid.key));
+        assert!(!store.items[0].read, "newest should stay unread");
+        assert!(store.items[1].read, "clicked mid should be read");
+        assert!(!store.items[2].read, "older item should stay unread");
+
+        assert!(!store.mark_read_single(&mid.key));
+    }
+
+    #[test]
+    fn sync_read_from_view_times_respects_arrival_and_manual_floor() {
+        let mut store = HistoryStore::default();
+        let mut item = classify_notification(
+            "electron.app.Antigravity",
+            vec!["Antigravity".into(), "Agent finished: SyncTest".into()],
+            1,
+            "k-sync",
+            FILETIME_UNIX_EPOCH + 1000 * 10_000_000,
+        );
+        item.conversation_id = Some("cid-1".into());
+        assert!(store.merge_fetched(vec![item]));
+
+        // Viewed before arrival -> remains unread
+        assert!(!store.sync_read_from_view_times(|id| (id == "cid-1").then_some(999)));
+        assert!(!store.items[0].read);
+
+        // Viewed at/after arrival -> auto-marked read
+        assert!(store.sync_read_from_view_times(|id| (id == "cid-1").then_some(1050)));
+        assert!(store.items[0].read);
+
+        // Manually mark unread at view time 1050 -> floor=1050, auto-sync won't immediately re-mark read
+        assert_eq!(
+            store.toggle_read_with_view_floor("electron.app.Antigravity:k-sync", Some(1050)),
+            Some(false)
+        );
+        assert!(!store.sync_read_from_view_times(|id| (id == "cid-1").then_some(1050)));
+        assert!(!store.items[0].read);
+
+        // Viewed strictly later -> auto-marked read again
+        assert!(store.sync_read_from_view_times(|id| (id == "cid-1").then_some(1051)));
+        assert!(store.items[0].read);
+        assert_eq!(store.items[0].manual_unread_floor, 0);
+    }
+
+    #[test]
+    fn set_conversation_info_updates_approval_item() {
+        let mut store = HistoryStore::default();
+        let approval = classify_notification(
+            "electron.app.Antigravity",
+            vec!["请求您授权：".into(), "cargo test".into()],
+            1,
+            "k-appr",
+            FILETIME_UNIX_EPOCH + 100 * 10_000_000,
+        );
+        assert_eq!(approval.title, "请求授权");
+        assert!(approval.conversation_hint.is_none());
+        assert!(store.merge_fetched(vec![approval]));
+
+        assert!(store.set_conversation_info(
+            "electron.app.Antigravity:k-appr",
+            Some("cid-appr".into()),
+            Some("实现跳转功能".into()),
+        ));
+        assert_eq!(store.items[0].conversation_id.as_deref(), Some("cid-appr"));
+        assert_eq!(
+            store.items[0].conversation_hint.as_deref(),
+            Some("实现跳转功能")
+        );
+        assert_eq!(store.items[0].title, "请求授权 · 实现跳转功能");
+        assert!(!store.set_conversation_info(
+            "electron.app.Antigravity:k-appr",
+            Some("cid-appr".into()),
+            Some("实现跳转功能".into()),
+        ));
+    }
+
+    #[test]
+    fn portable_data_dir_resolves_project_root_or_exe_dir() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("pats-portable-test-{stamp}"));
+        let release_dir = root.join("target").join("release");
+        let debug_dir = root.join("target").join("debug");
+        fs::create_dir_all(&release_dir).unwrap();
+        fs::create_dir_all(&debug_dir).unwrap();
+        fs::write(root.join("Cargo.toml"), b"[package]\nname = \"demo\"\n").unwrap();
+
+        assert_eq!(
+            resolve_portable_data_dir(&release_dir.join("agy-notif-bar.exe")),
+            root
+        );
+        assert_eq!(
+            resolve_portable_data_dir(&debug_dir.join("agy-notif-bar.exe")),
+            root
+        );
+
+        let standalone = Path::new(r"C:\Tools\pats\agy-notif-bar.exe");
+        assert_eq!(
+            resolve_portable_data_dir(standalone),
+            PathBuf::from(r"C:\Tools\pats")
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}

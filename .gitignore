@@ -1,0 +1,18 @@
+# Rust build outputs
+/target/
+**/*.rs.bk
+*.pdb
+
+# Local runtime data (portable mode)
+config.json
+history.json
+
+# Local assistant context with machine-specific config
+GEMINI.md
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.tmp
+*.log
