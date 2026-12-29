@@ -1,3 +1,4 @@
+use crate::model::DockEdge;
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,10 +28,17 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, EnumWindows, GetForegroundWindow, GetWindowLongW, GetWindowTextLengthW,
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow,
-    ShowWindow, GWL_EXSTYLE, HICON, ICONINFO, SW_RESTORE, WS_EX_TOOLWINDOW,
+    ShowWindow, SystemParametersInfoW, GWL_EXSTYLE, HICON, ICONINFO, SPI_GETCLIENTAREAANIMATION,
+    SW_RESTORE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WS_EX_TOOLWINDOW,
 };
 
 const MONITORINFOF_PRIMARY: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FxSide {
+    Left,
+    Right,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct MonitorInfoData {
@@ -39,6 +47,7 @@ pub struct MonitorInfoData {
     pub dpi: u32,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub struct SidebarPlacement {
     pub x: i32,
@@ -87,10 +96,181 @@ pub fn list_monitors() -> Vec<MonitorInfoData> {
     list
 }
 
+#[allow(dead_code)]
 pub fn has_secondary_monitor() -> bool {
     list_monitors().iter().any(|m| !m.is_primary)
 }
 
+pub fn target_dock_monitor(prefer_secondary: bool) -> MonitorInfoData {
+    let monitors = list_monitors();
+    let chosen = if prefer_secondary {
+        monitors
+            .iter()
+            .find(|m| !m.is_primary)
+            .or_else(|| monitors.first())
+            .copied()
+    } else {
+        monitors
+            .iter()
+            .find(|m| m.is_primary)
+            .or_else(|| monitors.first())
+            .copied()
+    };
+    chosen.unwrap_or(MonitorInfoData {
+        work: RECT {
+            left: 0,
+            top: 0,
+            right: 1112,
+            bottom: 786,
+        },
+        is_primary: true,
+        dpi: 96,
+    })
+}
+
+pub fn compute_docked_shell_rect(
+    work: RECT,
+    eff_dpi: f32,
+    edge: DockEdge,
+    offset_dip: Option<f32>,
+    shell_w_dip: f32,
+    shell_h_dip: f32,
+    expanded_w_dip: f32,
+    expanded_h_dip: f32,
+) -> (RECT, FxSide) {
+    let scale = (eff_dpi.max(96.0)) / 96.0;
+    let work_w = (work.right - work.left).max(1);
+    let work_h = (work.bottom - work.top).max(1);
+    let w_px = ((shell_w_dip * scale).round().max(1.0) as i32).min(work_w);
+    let h_px = ((shell_h_dip * scale).round().max(1.0) as i32).min(work_h);
+    let exp_w_px = ((expanded_w_dip * scale).round().max(1.0) as i32).min(work_w);
+    let exp_h_px = ((expanded_h_dip * scale).round().max(1.0) as i32).min(work_h);
+
+    match edge {
+        DockEdge::Right => {
+            let right = work.right;
+            let left = right - w_px;
+            let raw_top = work.top + (offset_dip.unwrap_or(164.0) * scale).round() as i32;
+            let max_top = (work.bottom - exp_h_px).max(work.top);
+            let top = raw_top.clamp(work.top, max_top);
+            let bottom = (top + h_px).min(work.bottom);
+            (
+                RECT {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                },
+                FxSide::Right,
+            )
+        }
+        DockEdge::Left => {
+            let left = work.left;
+            let right = left + w_px;
+            let raw_top = work.top + (offset_dip.unwrap_or(164.0) * scale).round() as i32;
+            let max_top = (work.bottom - exp_h_px).max(work.top);
+            let top = raw_top.clamp(work.top, max_top);
+            let bottom = (top + h_px).min(work.bottom);
+            (
+                RECT {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                },
+                FxSide::Left,
+            )
+        }
+        DockEdge::Top => {
+            let top = work.top;
+            let bottom = top + h_px;
+            let raw_right = work.right - (offset_dip.unwrap_or(24.0) * scale).round() as i32;
+            let min_right = (work.left + exp_w_px).min(work.right);
+            let right = raw_right.clamp(min_right, work.right);
+            let left = (right - w_px).max(work.left);
+            let fx_side = if (left + right) < (work.left + work.right) {
+                FxSide::Left
+            } else {
+                FxSide::Right
+            };
+            (
+                RECT {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                },
+                fx_side,
+            )
+        }
+        DockEdge::Bottom => {
+            let bottom = work.bottom;
+            let top = bottom - h_px;
+            let raw_right = work.right - (offset_dip.unwrap_or(24.0) * scale).round() as i32;
+            let min_right = (work.left + exp_w_px).min(work.right);
+            let right = raw_right.clamp(min_right, work.right);
+            let left = (right - w_px).max(work.left);
+            let fx_side = if (left + right) < (work.left + work.right) {
+                FxSide::Left
+            } else {
+                FxSide::Right
+            };
+            (
+                RECT {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                },
+                fx_side,
+            )
+        }
+    }
+}
+
+pub fn compute_layered_window_rect(
+    shell_rc: RECT,
+    work: RECT,
+    edge: DockEdge,
+    pad_px: i32,
+) -> (RECT, i32, i32) {
+    let p = pad_px.max(0);
+    let (pl, pt, pr, pb) = match edge {
+        DockEdge::Right => (p, p, 0, p),
+        DockEdge::Left => (0, p, p, p),
+        DockEdge::Top => (p, 0, p, p),
+        DockEdge::Bottom => (p, p, p, 0),
+    };
+    let win_rc = RECT {
+        left: (shell_rc.left - pl).max(work.left),
+        top: (shell_rc.top - pt).max(work.top),
+        right: (shell_rc.right + pr).min(work.right),
+        bottom: (shell_rc.bottom + pb).min(work.bottom),
+    };
+    let off_x = shell_rc.left - win_rc.left;
+    let off_y = shell_rc.top - win_rc.top;
+    (win_rc, off_x, off_y)
+}
+
+pub fn system_animations_enabled() -> bool {
+    let mut enabled: i32 = 1;
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(&mut enabled as *mut _ as *mut c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+    };
+    if ok {
+        enabled != 0
+    } else {
+        true
+    }
+}
+
+#[allow(dead_code)]
 pub fn is_rect_on_secondary_monitor(x: i32, y: i32, w: i32, h: i32) -> bool {
     let monitors = list_monitors();
     let right = x + w;
@@ -117,6 +297,7 @@ pub fn compute_effective_dpi_for_monitor(work: RECT, os_dpi: u32) -> f32 {
     (96.0 * os_scale * height_boost).clamp(96.0, 240.0)
 }
 
+#[allow(dead_code)]
 pub fn effective_dpi_for_window(hwnd: HWND) -> f32 {
     unsafe {
         let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -136,15 +317,7 @@ pub fn effective_dpi_for_window(hwnd: HWND) -> f32 {
     96.0 * 1.08
 }
 
-pub fn clamp_rect_to_nearest_monitor(
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-) -> Option<(i32, i32, i32, i32)> {
-    clamp_rect_to_nearest_monitor_with_min_h(x, y, w, h, 200)
-}
-
+#[allow(dead_code)]
 pub fn clamp_rect_to_nearest_monitor_with_min_h(
     x: i32,
     y: i32,
@@ -156,6 +329,7 @@ pub fn clamp_rect_to_nearest_monitor_with_min_h(
     clamp_rect_against_monitors(&monitors, x, y, w, h, min_h)
 }
 
+#[allow(dead_code)]
 fn clamp_rect_against_monitors(
     monitors: &[MonitorInfoData],
     x: i32,
@@ -193,6 +367,7 @@ fn clamp_rect_against_monitors(
     }
 }
 
+#[allow(dead_code)]
 pub fn default_secondary_right_rect() -> SidebarPlacement {
     let monitors = list_monitors();
     let chosen = monitors
@@ -237,6 +412,7 @@ pub fn default_secondary_right_rect() -> SidebarPlacement {
     }
 }
 
+#[allow(dead_code)]
 pub fn rect_intersects_any_monitor(x: i32, y: i32, w: i32, h: i32) -> bool {
     let monitors = list_monitors();
     if monitors.is_empty() {
@@ -585,43 +761,76 @@ pub fn acquire_single_instance_mutex() -> Option<HANDLE> {
     }
 }
 
-/// Procedurally builds a crisp 32x32 RGBA tray icon (dark rounded square with amber/emerald ring).
+/// Procedurally builds a crisp 32x32 AK/UI `PA` tray icon (chamfered dark graphite with `#FFD802` border & lettering).
 pub fn create_tray_icon() -> Option<HICON> {
     const SIZE: i32 = 32;
     let mut pixels = vec![0u32; (SIZE * SIZE) as usize];
 
+    const BG_GRAPHITE: u32 = 0xFF1D2126;
+    const ACCENT_YELLOW: u32 = 0xFFFFD802;
+
+    // Chamfered square: cut top-right 6px at 45°
     for y in 0..SIZE {
         for x in 0..SIZE {
-            let fx = x as f32 + 0.5;
-            let fy = y as f32 + 0.5;
-            let dx = (fx - 16.0).abs();
-            let dy = (fy - 16.0).abs();
-            let corner_r = 7.0;
-            let half = 14.5;
-            let qx = (dx - (half - corner_r)).max(0.0);
-            let qy = (dy - (half - corner_r)).max(0.0);
-            let sd_rect = (qx * qx + qy * qy).sqrt() + (dx - (half - corner_r)).min(0.0).max(dy - (half - corner_r)) - corner_r;
-
-            let idx = (y * SIZE + x) as usize;
-            if sd_rect <= 0.0 {
-                let mut color: u32 = 0xFF1A1E28; // dark slate fill
-                let dist = ((fx - 16.0).powi(2) + (fy - 16.0).powi(2)).sqrt();
-                if (6.5..=9.8).contains(&dist) {
-                    // Amber upper-left arc, emerald lower-right arc
-                    color = if fx + fy < 32.0 {
-                        0xFFF59E0B
-                    } else {
-                        0xFF22C55E
-                    };
-                } else if dist < 3.6 {
-                    color = 0xFFF3F4F6;
-                } else if sd_rect > -1.3 {
-                    color = 0xFF333B4D;
-                }
-                pixels[idx] = color;
+            let in_box = x >= 1 && x <= 30 && y >= 1 && y <= 30;
+            if !in_box {
+                continue;
             }
+            // Top-right 6px chamfer triangle outside
+            let cut_sum = (30 - x) + (y - 1);
+            if cut_sum < 6 {
+                continue;
+            }
+            let on_border = x <= 2
+                || x >= 29
+                || y <= 2
+                || y >= 29
+                || cut_sum <= 8;
+            let idx = (y * SIZE + x) as usize;
+            pixels[idx] = if on_border { ACCENT_YELLOW } else { BG_GRAPHITE };
         }
     }
+
+    // Crisp 5x7 bitmap glyphs scaled 2x -> 10x14 each, placed side by side inside 32x32
+    const GLYPH_P: [&str; 7] = [
+        "11110",
+        "10001",
+        "10001",
+        "11110",
+        "10000",
+        "10000",
+        "10000",
+    ];
+    const GLYPH_A: [&str; 7] = [
+        "01110",
+        "10001",
+        "10001",
+        "11111",
+        "10001",
+        "10001",
+        "10001",
+    ];
+
+    let mut draw_glyph = |glyph: &[&str; 7], ox: i32, oy: i32| {
+        for (gy, row) in glyph.iter().enumerate() {
+            for (gx, ch) in row.bytes().enumerate() {
+                if ch == b'1' {
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            let px = ox + gx as i32 * 2 + dx;
+                            let py = oy + gy as i32 * 2 + dy;
+                            if px >= 0 && px < SIZE && py >= 0 && py < SIZE {
+                                pixels[(py * SIZE + px) as usize] = ACCENT_YELLOW;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    draw_glyph(&GLYPH_P, 5, 9);
+    draw_glyph(&GLYPH_A, 17, 9);
 
     unsafe {
         let bmi = BITMAPINFO {
@@ -748,5 +957,94 @@ mod tests {
             clamp_rect_against_monitors(&monitors, 820, 10, 264, 62, 200),
             Some((820, 10, 264, 200))
         );
+    }
+
+    #[test]
+    fn docked_shell_rect_anchors_all_four_edges() {
+        let work = RECT {
+            left: 168,
+            top: 1440,
+            right: 1280,
+            bottom: 2226, // 1112 x 786
+        };
+
+        // Right edge flush to work.right
+        let (rc_r, fx_r) =
+            compute_docked_shell_rect(work, 96.0, DockEdge::Right, None, 288.0, 372.0, 288.0, 372.0);
+        assert_eq!(rc_r.right, work.right);
+        assert_eq!(rc_r.left, work.right - 288);
+        assert_eq!(rc_r.top, work.top + 164);
+        assert_eq!(fx_r, FxSide::Right);
+
+        // Left edge flush to work.left
+        let (rc_l, fx_l) =
+            compute_docked_shell_rect(work, 96.0, DockEdge::Left, None, 32.0, 122.0, 288.0, 372.0);
+        assert_eq!(rc_l.left, work.left);
+        assert_eq!(rc_l.right, work.left + 32);
+        assert_eq!(fx_l, FxSide::Left);
+
+        // Top edge flush to work.top, right-aligned with 24px inset
+        let (rc_t, fx_t) =
+            compute_docked_shell_rect(work, 96.0, DockEdge::Top, None, 78.0, 10.0, 300.0, 364.0);
+        assert_eq!(rc_t.top, work.top);
+        assert_eq!(rc_t.right, work.right - 24);
+        assert_eq!(fx_t, FxSide::Right);
+
+        // Top edge shifted to left half flips fx_side to Left
+        let (rc_tl, fx_tl) = compute_docked_shell_rect(
+            work,
+            96.0,
+            DockEdge::Top,
+            Some(900.0),
+            78.0,
+            10.0,
+            300.0,
+            364.0,
+        );
+        assert_eq!(rc_tl.left, work.left + 300 - 78);
+        assert_eq!(fx_tl, FxSide::Left);
+
+        // Bottom edge flush against rcWork.bottom (taskbar top)
+        let (rc_b, fx_b) =
+            compute_docked_shell_rect(work, 96.0, DockEdge::Bottom, None, 300.0, 364.0, 300.0, 364.0);
+        assert_eq!(rc_b.bottom, work.bottom);
+        assert_eq!(rc_b.top, work.bottom - 364);
+        assert_eq!(rc_b.right, work.right - 24);
+        assert_eq!(fx_b, FxSide::Right);
+    }
+
+    #[test]
+    fn layered_window_rect_has_zero_pad_on_docked_wall() {
+        let work = RECT {
+            left: 168,
+            top: 1440,
+            right: 1280,
+            bottom: 2226,
+        };
+        let (sr, _) =
+            compute_docked_shell_rect(work, 96.0, DockEdge::Right, None, 288.0, 372.0, 288.0, 372.0);
+        let (wr, ox, oy) = compute_layered_window_rect(sr, work, DockEdge::Right, 48);
+        assert_eq!(wr.right, work.right);
+        assert_eq!(wr.right - sr.right, 0);
+        assert_eq!(ox, 48);
+        assert_eq!(oy, 48);
+
+        let (st, _) =
+            compute_docked_shell_rect(work, 96.0, DockEdge::Top, None, 78.0, 10.0, 300.0, 364.0);
+        let (wt, _, oyt) = compute_layered_window_rect(st, work, DockEdge::Top, 48);
+        assert_eq!(wt.top, work.top);
+        assert_eq!(oyt, 0);
+
+        let (sb, _) =
+            compute_docked_shell_rect(work, 96.0, DockEdge::Bottom, None, 300.0, 364.0, 300.0, 364.0);
+        let (wb, _, _) = compute_layered_window_rect(sb, work, DockEdge::Bottom, 48);
+        assert_eq!(wb.bottom, work.bottom);
+        assert_eq!(wb.bottom - sb.bottom, 0);
+
+        let (sl, _) =
+            compute_docked_shell_rect(work, 96.0, DockEdge::Left, None, 32.0, 122.0, 288.0, 372.0);
+        let (wl, oxl, _) = compute_layered_window_rect(sl, work, DockEdge::Left, 48);
+        assert_eq!(wl.left, work.left);
+        assert_eq!(oxl, 0);
     }
 }

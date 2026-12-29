@@ -3,11 +3,13 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const MAX_ITEMS: usize = 100;
 const MAX_DISMISSED: usize = 500;
+const MAX_CRASH_LOG_BYTES: u64 = 512 * 1024;
 const FILETIME_UNIX_EPOCH: i64 = 116_444_736_000_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +84,49 @@ impl NotifItem {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DockEdge {
+    #[default]
+    Right,
+    Left,
+    Top,
+    Bottom,
+}
+
+impl DockEdge {
+    pub fn code(&self) -> &'static str {
+        match self {
+            DockEdge::Right => "R",
+            DockEdge::Left => "L",
+            DockEdge::Top => "T",
+            DockEdge::Bottom => "B",
+        }
+    }
+
+    pub fn is_horizontal(&self) -> bool {
+        matches!(self, DockEdge::Top | DockEdge::Bottom)
+    }
+
+    pub fn open_chevron(&self) -> &'static str {
+        match self {
+            DockEdge::Right => "‹",
+            DockEdge::Left => "›",
+            DockEdge::Top => "▾",
+            DockEdge::Bottom => "▴",
+        }
+    }
+
+    pub fn close_chevron(&self) -> &'static str {
+        match self {
+            DockEdge::Right => "›",
+            DockEdge::Left => "‹",
+            DockEdge::Top => "▴",
+            DockEdge::Bottom => "▾",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub x: Option<i32>,
@@ -94,6 +139,14 @@ pub struct AppConfig {
     pub auto_jump_conversation: bool,
     #[serde(default = "default_jump_enter_delay_ms")]
     pub jump_enter_delay_ms: u64,
+    #[serde(default)]
+    pub dock_edge: DockEdge,
+    #[serde(default = "default_true")]
+    pub peek_auto_hide: bool,
+    #[serde(default = "default_top_dwell_ms")]
+    pub top_dwell_ms: u32,
+    #[serde(default)]
+    pub dock_offset_dip: Option<f32>,
 }
 
 fn default_true() -> bool {
@@ -102,6 +155,10 @@ fn default_true() -> bool {
 
 fn default_jump_enter_delay_ms() -> u64 {
     1200
+}
+
+fn default_top_dwell_ms() -> u32 {
+    320
 }
 
 impl Default for AppConfig {
@@ -114,6 +171,10 @@ impl Default for AppConfig {
             topmost: true,
             auto_jump_conversation: true,
             jump_enter_delay_ms: default_jump_enter_delay_ms(),
+            dock_edge: DockEdge::default(),
+            peek_auto_hide: true,
+            top_dwell_ms: default_top_dwell_ms(),
+            dock_offset_dip: None,
         }
     }
 }
@@ -314,6 +375,30 @@ pub fn config_path() -> PathBuf {
 
 pub fn history_path() -> PathBuf {
     app_data_dir().join("history.json")
+}
+
+pub fn crash_log_path() -> PathBuf {
+    app_data_dir().join("crash.log")
+}
+
+fn append_crash_log_to(path: &Path, entry: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(meta) = fs::metadata(path) {
+        if meta.len() >= MAX_CRASH_LOG_BYTES {
+            let backup = path.with_extension("log.old");
+            let _ = fs::remove_file(&backup);
+            let _ = fs::rename(path, &backup);
+        }
+    }
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{entry}");
+    }
+}
+
+pub fn append_crash_log(entry: &str) {
+    append_crash_log_to(&crash_log_path(), entry);
 }
 
 fn migrate_legacy_file_if_needed(target: &Path, filename: &str) {
@@ -811,5 +896,70 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn append_crash_log_creates_appends_and_rotates() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("pats-crash-log-test-{stamp}"));
+        let log_path = root.join("crash.log");
+        let old_path = root.join("crash.log.old");
+
+        append_crash_log_to(&log_path, "first entry");
+        append_crash_log_to(&log_path, "second entry");
+        let content = fs::read_to_string(&log_path).unwrap();
+        assert!(content.contains("first entry"));
+        assert!(content.contains("second entry"));
+        assert!(!old_path.exists());
+
+        // Fill past rotation threshold and verify rotation.
+        let filler = vec![b'x'; MAX_CRASH_LOG_BYTES as usize];
+        fs::write(&log_path, &filler).unwrap();
+        append_crash_log_to(&log_path, "after rotation");
+
+        assert!(old_path.is_file());
+        assert_eq!(fs::metadata(&old_path).unwrap().len(), MAX_CRASH_LOG_BYTES);
+        let rotated = fs::read_to_string(&log_path).unwrap();
+        assert_eq!(rotated.trim(), "after rotation");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_config_deserializes_with_dock_defaults() {
+        let legacy = r#"{
+            "x": 891,
+            "y": 1458,
+            "width": 343,
+            "height": 281,
+            "topmost": true,
+            "auto_jump_conversation": true,
+            "jump_enter_delay_ms": 1200
+        }"#;
+        let cfg: AppConfig = serde_json::from_str(legacy).expect("parse legacy config");
+        assert_eq!(cfg.dock_edge, DockEdge::Right);
+        assert!(cfg.peek_auto_hide);
+        assert_eq!(cfg.top_dwell_ms, 320);
+        assert_eq!(cfg.dock_offset_dip, None);
+    }
+
+    #[test]
+    fn dock_edge_serde_roundtrip_and_helpers() {
+        for (edge, json, code, horiz, open_c, close_c) in [
+            (DockEdge::Right, "\"right\"", "R", false, "‹", "›"),
+            (DockEdge::Left, "\"left\"", "L", false, "›", "‹"),
+            (DockEdge::Top, "\"top\"", "T", true, "▾", "▴"),
+            (DockEdge::Bottom, "\"bottom\"", "B", true, "▴", "▾"),
+        ] {
+            assert_eq!(serde_json::to_string(&edge).unwrap(), json);
+            assert_eq!(serde_json::from_str::<DockEdge>(json).unwrap(), edge);
+            assert_eq!(edge.code(), code);
+            assert_eq!(edge.is_horizontal(), horiz);
+            assert_eq!(edge.open_chevron(), open_c);
+            assert_eq!(edge.close_chevron(), close_c);
+        }
     }
 }

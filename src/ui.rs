@@ -1,47 +1,59 @@
+use crate::anim::{
+    border_dip, canonical_origin, compute_shutter_sweep, dims_for_edge, inner_body_insets,
+    inner_chamfer, lerp, lerp_rgb, outer_chamfer_for_state, shadow_offset_for_state, FloatAnim,
+    ShellTone, ShutterSweep, ViewState, EASE_EMPH, EASE_OP, EASE_STANDARD,
+};
 use crate::model::{
-    format_relative_time, save_config, save_history, AppConfig, NotifItem, NotifKind,
+    format_relative_time, save_config, save_history, AppConfig, DockEdge, NotifItem, NotifKind,
 };
 use crate::win_util::{
-    clamp_rect_to_nearest_monitor, clamp_rect_to_nearest_monitor_with_min_h, copy_to_clipboard,
-    create_tray_icon, default_secondary_right_rect, effective_dpi_for_window,
-    has_secondary_monitor, is_rect_on_secondary_monitor, jump_to_antigravity_conversation,
-    rect_intersects_any_monitor,
+    compute_docked_shell_rect, compute_effective_dpi_for_monitor, compute_layered_window_rect,
+    copy_to_clipboard, create_tray_icon, jump_to_antigravity_conversation,
+    system_animations_enabled, target_dock_monitor, FxSide,
 };
 use crate::wpn::{SharedState, WM_APP_NOTIFS_UPDATED};
 use chrono::Utc;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
+use std::mem::ManuallyDrop;
+use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Foundation::Numerics::Matrix3x2;
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
-    D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U,
+    D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1PathGeometry,
+    D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1Layer, ID2D1PathGeometry,
     ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
-    D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
-    D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2,
+    D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    D2D1_RENDER_TARGET_USAGE_NONE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL,
+    DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat,
+    IDWriteTextLayout, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
+    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BLACK,
+    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_EXTRA_BOLD, DWRITE_FONT_WEIGHT_NORMAL,
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT,
     DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
     DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-    DWRITE_WORD_WRAPPING, DWRITE_WORD_WRAPPING_EMERGENCY_BREAK, DWRITE_WORD_WRAPPING_WRAP,
+    DWRITE_WORD_WRAPPING, DWRITE_WORD_WRAPPING_EMERGENCY_BREAK, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, InvalidateRect, ScreenToClient, PAINTSTRUCT,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, ValidateRect,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -49,24 +61,24 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
 };
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW, GetWindowRect,
-    IsWindowVisible, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, SetCursor,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TrackPopupMenu,
-    TranslateMessage, GWLP_USERDATA, HICON, HTCAPTION, HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST,
-    IDC_ARROW, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, MF_CHECKED, MF_SEPARATOR,
-    MF_STRING, MF_UNCHECKED, MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, WM_APP, WM_CAPTURECHANGED, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_SIZE, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, KillTimer, LoadCursorW,
+    PostQuitMessage, RegisterClassW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, UpdateLayeredWindow,
+    GWLP_USERDATA, HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MF_CHECKED,
+    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, ULW_ALPHA, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_COMMAND,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 pub const WINDOW_CLASS_NAME: PCWSTR = w!("AgyNotifBarWindow");
@@ -76,51 +88,97 @@ const WM_TRAY_ICON: u32 = WM_APP + 10;
 const TIMER_REFRESH_TIME: usize = 1;
 const TIMER_HIDE_TOAST: usize = 2;
 const TIMER_DISPLAY_CHANGE: usize = 3;
+const TIMER_ANIM: usize = 4;
 
 const TRAY_ID: u32 = 1;
 const CMD_TOGGLE_VISIBLE: usize = 1001;
-const CMD_DOCK_SECONDARY: usize = 1002;
-const CMD_TOGGLE_TOPMOST: usize = 1003;
-const CMD_REFRESH_NOW: usize = 1005;
-const CMD_CLEAR_ALL: usize = 1006;
-const CMD_QUIT: usize = 1007;
-const CMD_MARK_ALL_READ: usize = 1008;
-const CMD_TOGGLE_AUTO_JUMP: usize = 1009;
-const CMD_TOGGLE_COLLAPSE: usize = 1010;
+const CMD_DOCK_RIGHT: usize = 1002;
+const CMD_DOCK_LEFT: usize = 1003;
+const CMD_DOCK_TOP: usize = 1004;
+const CMD_DOCK_BOTTOM: usize = 1005;
+const CMD_TOGGLE_TOPMOST: usize = 1006;
+const CMD_TOGGLE_AUTO_JUMP: usize = 1007;
+const CMD_TOGGLE_PEEK_AUTOHIDE: usize = 1008;
+const CMD_DWELL_320: usize = 1009;
+const CMD_DWELL_500: usize = 1010;
+const CMD_DWELL_0: usize = 1011;
+const CMD_MARK_ALL_READ: usize = 1012;
+const CMD_REFRESH_NOW: usize = 1013;
+const CMD_CLEAR_ALL: usize = 1014;
+const CMD_QUIT: usize = 1015;
 
-const BAND1_H: f32 = 58.0;
-const COLLAPSED_H: f32 = 58.0;
-const HEADER_H: f32 = 94.0;
-const FOOTER_H: f32 = 30.5;
-const FOOTER_BAR_H: f32 = 2.5;
-const RESIZE_BORDER: f32 = 6.0;
-const CARD_PAD_X: f32 = 10.0;
-const CARD_GAP: f32 = 9.0;
-const LIST_PAD_TOP: f32 = 10.0;
-const LIST_PAD_BOTTOM: f32 = 10.0;
+// Exact prototype constants (DIPs)
+const EXP_HEADER_H: f32 = 48.0;
+const EXP_TOOLBAR_H: f32 = 30.0;
+const EXP_FOOTER_H: f32 = 22.0;
+const EXP_LIST_PAD: f32 = 8.0;
+const CARD_GAP: f32 = 8.0;
+const PEEK_META_H: f32 = 30.0;
+const PEEK_ACTIONS_H: f32 = 28.0;
+const PEEK_PROGRESS_H: f32 = 4.0;
+const PEEK_DURATION_MS: f32 = 6000.0;
+const SILENT_RETURN_GRACE_MS: f32 = 380.0;
+const LAYERED_MARGIN_DIP: f32 = 48.0;
+
+// AK/UI Light-Paper Palette
+const COL_CANVAS: u32 = 0xE9EBE7;
+const COL_PAPER: u32 = 0xF3F4EF;
+const COL_PAPER_BRIGHT: u32 = 0xF6F7F3;
+const COL_PAPER_CAUTION: u32 = 0xFFF9DC;
+const COL_PAPER_CAUTION_META: u32 = 0xFFF5C2;
+const COL_RECESSED: u32 = 0xE1E4DF;
+const COL_FOOTER_BG: u32 = 0xDADED8;
+const COL_READ_BG: u32 = 0xE2E5E0;
+const COL_READ_TEXT: u32 = 0x61696F;
+const COL_GRAPHITE: u32 = 0x1D2126;
+const COL_INK: u32 = 0x111315;
+const COL_OUTLINE: u32 = 0x262C33;
+const COL_HAIRLINE: u32 = 0xAEB4AF;
+const COL_HAIRLINE_SOFT: u32 = 0xC3C8C3;
+const COL_TEXT: u32 = 0x171A1D;
+const COL_BODY: u32 = 0x41494E;
+const COL_META: u32 = 0x525B61;
+const COL_YELLOW: u32 = 0xFFD802;
+const COL_YELLOW_BORDER: u32 = 0xB89000;
+const COL_YELLOW_TEXT: u32 = 0x7A6300;
+const COL_BLUE: u32 = 0x0098DC;
+const COL_BLUE_PAPER: u32 = 0x0073A1;
+const COL_BLUE_BRIGHT: u32 = 0x22BBFF;
+const COL_GREEN: u32 = 0x3DB870;
+const COL_GRAY: u32 = 0x8C949A;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HeaderBtn {
-    AutoJump,
-    Pin,
-    Clear,
-    Collapse,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ResizeEdge {
-    None,
-    Left,
-    Right,
-    Top,
-    Bottom,
+enum ChamferCorner {
     TopLeft,
     TopRight,
     BottomLeft,
-    BottomRight,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolbarBtn {
+    AutoJump,
+    PeekAutoHide,
+    MarkAllRead,
+    ClearAll,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HitTarget {
+    None,
+    Silent,
+    Standby,
+    PeekBody,
+    PeekClose,
+    PeekRead,
+    PeekExpand,
+    ExpHeader,
+    Toolbar(ToolbarBtn),
+    CardBody(usize),
+    CardDismiss(usize),
+    CardToggleRead(usize),
+}
+
+#[derive(Debug, Clone, Copy)]
 struct RectF {
     l: f32,
     t: f32,
@@ -132,8 +190,30 @@ impl RectF {
     fn new(l: f32, t: f32, r: f32, b: f32) -> Self {
         Self { l, t, r, b }
     }
+    fn w(&self) -> f32 {
+        (self.r - self.l).max(0.0)
+    }
+    fn h(&self) -> f32 {
+        (self.b - self.t).max(0.0)
+    }
     fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.l && x <= self.r && y >= self.t && y <= self.b
+    }
+    fn inset(&self, dx: f32, dy: f32) -> Self {
+        Self {
+            l: self.l + dx,
+            t: self.t + dy,
+            r: (self.r - dx).max(self.l + dx),
+            b: (self.b - dy).max(self.t + dy),
+        }
+    }
+    fn offset(&self, dx: f32, dy: f32) -> Self {
+        Self {
+            l: self.l + dx,
+            t: self.t + dy,
+            r: self.r + dx,
+            b: self.b + dy,
+        }
     }
     fn to_d2d(&self) -> D2D_RECT_F {
         D2D_RECT_F {
@@ -159,64 +239,342 @@ struct CardHit {
 }
 
 #[derive(Debug, Clone)]
-struct HeaderBtnHit {
-    btn: HeaderBtn,
+struct ToolbarHit {
+    btn: ToolbarBtn,
     rect: RectF,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum DismissPhase {
+    None,
+    SlideOut(Instant),
+    CollapseGap(Instant, f32),
+}
+
+#[derive(Debug, Clone)]
+struct CardAnimState {
+    hover_t: f32,
+    read_t: f32,
+    sheen_start: Option<Instant>,
+    stagger_start: Option<Instant>,
+    stagger_delay_ms: f32,
+    slot_reveal_start: Option<Instant>,
+    dismiss_phase: DismissPhase,
+    jump_target: bool,
+    jump_retract_start: Option<Instant>,
+}
+
+impl CardAnimState {
+    fn new(read: bool) -> Self {
+        Self {
+            hover_t: 0.0,
+            read_t: if read { 1.0 } else { 0.0 },
+            sheen_start: None,
+            stagger_start: None,
+            stagger_delay_ms: 0.0,
+            slot_reveal_start: None,
+            dismiss_phase: DismissPhase::None,
+            jump_target: false,
+            jump_retract_start: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PendingAction {
+    due: Instant,
+    kind: PendingActionKind,
+}
+
+#[derive(Debug, Clone)]
+enum PendingActionKind {
+    CollapseStage2 {
+        target: ViewState,
+    },
+    CollapseReveal {
+        target: ViewState,
+    },
+    StandbyToSilentStage2,
+    StandbyToSilentReveal,
+    FinishPeekJump {
+        key: String,
+        hint: Option<String>,
+        body: String,
+        kind: NotifKind,
+        arrival: i64,
+    },
+    FinishPeekJumpRetract,
+    FinishPeekDisappear {
+        mode: PeekDisappearMode,
+        key: String,
+    },
+    FinishExpandedJump {
+        key: String,
+        hint: Option<String>,
+        body: String,
+        kind: NotifKind,
+        arrival: i64,
+    },
+    FinishExpandedJumpRetract,
+    StartCardCollapseGap {
+        key: String,
+        card_h: f32,
+    },
+    FinalizeCardDismiss {
+        key: String,
+    },
+    StartClearCardSlide {
+        key: String,
+    },
+    FinalizeClearAll,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PeekDisappearMode {
+    Read,
+    Dismiss,
+    Timeout,
+}
+
+struct LayeredSurface {
+    mem_dc: HDC,
+    hbm: HBITMAP,
+    old_hbm: HGDIOBJ,
+    cap_w: i32,
+    cap_h: i32,
+}
+
+impl LayeredSurface {
+    fn new() -> Self {
+        let mem_dc = unsafe { CreateCompatibleDC(HDC::default()) };
+        Self {
+            mem_dc,
+            hbm: HBITMAP::default(),
+            old_hbm: HGDIOBJ::default(),
+            cap_w: 0,
+            cap_h: 0,
+        }
+    }
+
+    fn ensure_size(&mut self, w_px: i32, h_px: i32) -> bool {
+        let w = w_px.max(1);
+        let h = h_px.max(1);
+        // Non-shrinking top-down DIB: reuse existing buffer with zero reallocation during morphs.
+        if w <= self.cap_w && h <= self.cap_h && !self.hbm.0.is_null() {
+            return true;
+        }
+        let alloc_w = w.max(self.cap_w);
+        let alloc_h = h.max(self.cap_h);
+        unsafe {
+            if !self.old_hbm.0.is_null() {
+                let _ = SelectObject(self.mem_dc, self.old_hbm);
+                self.old_hbm = HGDIOBJ::default();
+            }
+            if !self.hbm.0.is_null() {
+                let _ = DeleteObject(self.hbm);
+                self.hbm = HBITMAP::default();
+            }
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: alloc_w,
+                    biHeight: -alloc_h, // top-down 32bpp premultiplied BGRA
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut c_void = ptr::null_mut();
+            let Ok(hbm) = CreateDIBSection(self.mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+            else {
+                self.cap_w = 0;
+                self.cap_h = 0;
+                return false;
+            };
+            self.old_hbm = SelectObject(self.mem_dc, hbm);
+            self.hbm = hbm;
+            self.cap_w = alloc_w;
+            self.cap_h = alloc_h;
+            true
+        }
+    }
+}
+
+impl Drop for LayeredSurface {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.old_hbm.0.is_null() {
+                let _ = SelectObject(self.mem_dc, self.old_hbm);
+            }
+            if !self.hbm.0.is_null() {
+                let _ = DeleteObject(self.hbm);
+            }
+            if !self.mem_dc.0.is_null() {
+                let _ = DeleteDC(self.mem_dc);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct RibbonState {
+    text: String,
+    text_rgb: u32,
+    start: Instant,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ReticleAnim {
+    start: Instant,
+    is_jump_lock: bool,
+}
+
+struct CachedCardLayout {
+    width_key: i32,
+    kind: NotifKind,
+    title: String,
+    body: String,
+    base_height: f32,
+    title_layout: Option<IDWriteTextLayout>,
+    body_layout: Option<IDWriteTextLayout>,
 }
 
 struct AppState {
     hwnd: HWND,
     eff_dpi: f32,
+    monitor_work: RECT,
+    prefer_secondary: bool,
+    fx_side: FxSide,
+    reduced_motion: bool,
     config: AppConfig,
     shared: Arc<Mutex<SharedState>>,
+    cached_items: Vec<NotifItem>,
+    card_layout_cache: HashMap<String, CachedCardLayout>,
     force_refresh: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
     tray_icon: Option<HICON>,
 
     d2d_factory: ID2D1Factory,
     dwrite_factory: IDWriteFactory,
-    render_target: Option<ID2D1HwndRenderTarget>,
+    dc_rt: ID2D1DCRenderTarget,
+    solid_brush: ID2D1SolidColorBrush,
+    shell_layer: ID2D1Layer,
+    aux_layer: ID2D1Layer,
+    surface: LayeredSurface,
 
+    // Text formats (all micro-labels/timestamps/footer >= 9.5 DIP)
+    fmt_command_title: IDWriteTextFormat,
     fmt_mono_kicker: IDWriteTextFormat,
-    fmt_header_title: IDWriteTextFormat,
+    fmt_mono_kicker_r: IDWriteTextFormat,
+    fmt_mono_kicker_c: IDWriteTextFormat,
+    fmt_bay_num: IDWriteTextFormat,
+    fmt_bay_label: IDWriteTextFormat,
+    fmt_standby_v_count: IDWriteTextFormat,
+    fmt_standby_h_count: IDWriteTextFormat,
+    fmt_standby_code: IDWriteTextFormat,
+    fmt_chevron: IDWriteTextFormat,
+    fmt_chevron_sm: IDWriteTextFormat,
     fmt_btn: IDWriteTextFormat,
+    fmt_mono_btn: IDWriteTextFormat,
     fmt_mono_code: IDWriteTextFormat,
+    fmt_mono_code_r: IDWriteTextFormat,
     fmt_time: IDWriteTextFormat,
-    fmt_title: IDWriteTextFormat,
-    fmt_body: IDWriteTextFormat,
-    fmt_mono_body: IDWriteTextFormat,
-    fmt_empty_title: IDWriteTextFormat,
-    fmt_empty_sub: IDWriteTextFormat,
+    fmt_time_l: IDWriteTextFormat,
+    fmt_card_title: IDWriteTextFormat,
+    fmt_card_body: IDWriteTextFormat,
+    fmt_cmd_strip: IDWriteTextFormat,
+    fmt_peek_title: IDWriteTextFormat,
+    fmt_peek_body: IDWriteTextFormat,
+    fmt_peek_timer: IDWriteTextFormat,
     fmt_close: IDWriteTextFormat,
-    fmt_unread: IDWriteTextFormat,
-    fmt_card_log: IDWriteTextFormat,
-    fmt_card_bracket: IDWriteTextFormat,
-    fmt_bay_count: IDWriteTextFormat,
-    fmt_bay_kicker: IDWriteTextFormat,
-    fmt_collapsed_status: IDWriteTextFormat,
-    fmt_footer: IDWriteTextFormat,
-    fmt_footer_bold: IDWriteTextFormat,
+    fmt_footer_l: IDWriteTextFormat,
+    fmt_footer_r: IDWriteTextFormat,
+    fmt_watermark: IDWriteTextFormat,
+    fmt_empty_code: IDWriteTextFormat,
+    fmt_empty_sub: IDWriteTextFormat,
+    fmt_ribbon: IDWriteTextFormat,
+    fmt_ribbon_r: IDWriteTextFormat,
+    fmt_toast: IDWriteTextFormat,
 
-    collapsed: bool,
-    expanded_height_px: i32,
+    // Core 4-state shell
+    view: ViewState,
+    peek_item_key: Option<String>,
+    peek_remaining_ms: f32,
+    peek_hover_hold: bool,
+    peek_locked_label: Option<&'static str>,
+    peek_ribbon: Option<RibbonState>,
+    peek_body_retract_start: Option<Instant>,
+    peek_cached_height_dip: f32,
     known_visible_keys: HashSet<String>,
 
-    scroll_y: f32,
-    max_scroll_y: f32,
-    hover_x: f32,
+    // Morphing geometry & FX state
+    shell_w_anim: FloatAnim,
+    shell_h_anim: FloatAnim,
+    cut_anim: FloatAnim,
+    sh_off_anim: FloatAnim,
+    shell_w_cur: f32,
+    shell_h_cur: f32,
+    last_expand_origin: Option<(f32, f32)>,
+    shutter: Option<ShutterSweep>,
+    signal_wipe_start: Option<Instant>,
+    reticles: Option<ReticleAnim>,
+    wake_start: Option<Instant>,
+    retreat_view: Option<ViewState>,
+    retreat_start: Option<Instant>,
+    standby_wake_start: Option<Instant>,
+    standby_retract_start: Option<Instant>,
+    pending_reveal: Option<ViewState>,
+    count_anim: Option<FloatAnim>,
+    last_displayed_count: usize,
+
+    // Dwell & idle grace timers
+    dwell_start: Option<Instant>,
+    silent_grace_until: Option<Instant>,
+    busy_lock: bool,
+    pending_actions: Vec<PendingAction>,
+    last_frame_ts: Instant,
+    anim_timer_active: bool,
+
+    // Interaction state
+    pointer_inside_shell: bool,
+    hover_x: f32, // relative to current shell_rc top-left in DIPs
     hover_y: f32,
-    hover_inside: bool,
+    last_hover_target: HitTarget,
+    pressed_target: HitTarget,
+    last_shell_win_off: (i32, i32), // offset of shell_rc inside layered window (px)
+    last_win_rc: RECT,
+    last_shell_rc: RECT,
+    menu_open: bool,
+    last_blank_collapse_at: Option<Instant>,
+
+    // Control hover/sheen smooth values
+    exp_header_hover_t: f32,
+    exp_header_sheen: Option<Instant>,
+    peek_body_hover_t: f32,
+    peek_body_sheen: Option<Instant>,
+    peek_close_hover_t: f32,
+    peek_close_sheen: Option<Instant>,
+    standby_hover_t: f32,
+    standby_sheen: Option<Instant>,
+    silent_hover_t: f32,
+    toolbar_hover_t: [f32; 4],
+
+    // List scroll, toast, per-card animations & hit boxes
+    scroll_y: f32,
+    scroll_target_y: f32,
+    max_scroll_y: f32,
     toast_text: Option<String>,
+    card_anims: HashMap<String, CardAnimState>,
+    list_is_jumping: bool,
 
-    on_secondary: bool,
-    relocated_from_secondary: bool,
-    saved_secondary_rect: Option<(i32, i32, i32, i32)>,
-
-    resizing: ResizeEdge,
-    resize_start_cursor: POINT,
-    resize_start_rect: RECT,
-
-    header_hits: Vec<HeaderBtnHit>,
+    peek_body_hit: RectF,
+    peek_close_hit: RectF,
+    peek_read_hit: RectF,
+    peek_expand_hit: RectF,
+    exp_header_hit: RectF,
+    toolbar_hits: Vec<ToolbarHit>,
     card_hits: Vec<CardHit>,
 }
 
@@ -229,7 +587,27 @@ fn color_hex(rgb: u32, alpha: f32) -> D2D1_COLOR_F {
     }
 }
 
-fn make_text_format_named(
+fn pick_command_font_family(dw: &IDWriteFactory) -> PCWSTR {
+    unsafe {
+        let mut coll: Option<IDWriteFontCollection> = None;
+        if dw.GetSystemFontCollection(&mut coll, false).is_ok() {
+            if let Some(c) = coll {
+                for &candidate in &[w!("Noto Serif SC"), w!("Source Han Serif SC")] {
+                    let mut idx = 0u32;
+                    let mut exists = windows::Win32::Foundation::BOOL(0);
+                    if c.FindFamilyName(candidate, &mut idx, &mut exists).is_ok()
+                        && exists.as_bool()
+                    {
+                        return candidate;
+                    }
+                }
+            }
+        }
+    }
+    w!("Microsoft YaHei UI")
+}
+
+fn make_text_format(
     dw: &IDWriteFactory,
     family: PCWSTR,
     size: f32,
@@ -268,235 +646,613 @@ fn make_text_format_named(
     }
 }
 
-fn create_chamfer_rect_inset(
+fn create_single_chamfer_geo(
     factory: &ID2D1Factory,
-    rect: &RectF,
-    cut_tr: f32,
-    inset: f32,
+    rect: RectF,
+    corner: ChamferCorner,
+    cut: f32,
 ) -> Option<ID2D1PathGeometry> {
-    let l = rect.l + inset;
-    let t = rect.t + inset;
-    let r = rect.r - inset;
-    let b = rect.b - inset;
-    if r <= l || b <= t {
+    let w = rect.w();
+    let h = rect.h();
+    if w <= 0.1 || h <= 0.1 {
         return None;
     }
+    let c = cut.min(w * 0.48).min(h * 0.48).max(0.0);
     unsafe {
         let geo = factory.CreatePathGeometry().ok()?;
         let sink = geo.Open().ok()?;
-        let c = cut_tr.min((r - l) * 0.4).min((b - t) * 0.4).max(0.0);
-        sink.BeginFigure(D2D_POINT_2F { x: l, y: t }, D2D1_FIGURE_BEGIN_FILLED);
-        sink.AddLines(&[
-            D2D_POINT_2F { x: r - c, y: t },
-            D2D_POINT_2F { x: r, y: t + c },
-            D2D_POINT_2F { x: r, y: b },
-            D2D_POINT_2F { x: l, y: b },
-        ]);
+        match corner {
+            ChamferCorner::TopLeft => {
+                sink.BeginFigure(
+                    D2D_POINT_2F {
+                        x: rect.l + c,
+                        y: rect.t,
+                    },
+                    D2D1_FIGURE_BEGIN_FILLED,
+                );
+                sink.AddLines(&[
+                    D2D_POINT_2F {
+                        x: rect.r,
+                        y: rect.t,
+                    },
+                    D2D_POINT_2F {
+                        x: rect.r,
+                        y: rect.b,
+                    },
+                    D2D_POINT_2F {
+                        x: rect.l,
+                        y: rect.b,
+                    },
+                    D2D_POINT_2F {
+                        x: rect.l,
+                        y: rect.t + c,
+                    },
+                ]);
+            }
+            ChamferCorner::TopRight => {
+                sink.BeginFigure(
+                    D2D_POINT_2F {
+                        x: rect.l,
+                        y: rect.t,
+                    },
+                    D2D1_FIGURE_BEGIN_FILLED,
+                );
+                sink.AddLines(&[
+                    D2D_POINT_2F {
+                        x: rect.r - c,
+                        y: rect.t,
+                    },
+                    D2D_POINT_2F {
+                        x: rect.r,
+                        y: rect.t + c,
+                    },
+                    D2D_POINT_2F {
+                        x: rect.r,
+                        y: rect.b,
+                    },
+                    D2D_POINT_2F {
+                        x: rect.l,
+                        y: rect.b,
+                    },
+                ]);
+            }
+            ChamferCorner::BottomLeft => {
+                sink.BeginFigure(
+                    D2D_POINT_2F {
+                        x: rect.l,
+                        y: rect.t,
+                    },
+                    D2D1_FIGURE_BEGIN_FILLED,
+                );
+                sink.AddLines(&[
+                    D2D_POINT_2F {
+                        x: rect.r,
+                        y: rect.t,
+                    },
+                    D2D_POINT_2F {
+                        x: rect.r,
+                        y: rect.b,
+                    },
+                    D2D_POINT_2F {
+                        x: rect.l + c,
+                        y: rect.b,
+                    },
+                    D2D_POINT_2F {
+                        x: rect.l,
+                        y: rect.b - c,
+                    },
+                ]);
+            }
+        }
         sink.EndFigure(D2D1_FIGURE_END_CLOSED);
         let _ = sink.Close();
         Some(geo)
     }
 }
 
-fn draw_window_frame(
-    rt: &ID2D1HwndRenderTarget,
-    brush: &ID2D1SolidColorBrush,
-    width: f32,
-    height: f32,
-    bay_top_x: f32,
-    eff_dpi: f32,
-    collapsed: bool,
-) {
-    let px1 = 96.0 / eff_dpi.max(96.0);
-    let body_bottom = (height - FOOTER_BAR_H).max(0.0);
-    let band1_right_end = if collapsed {
-        body_bottom
-    } else {
-        BAND1_H.min(body_bottom)
-    };
-
-    unsafe {
-        // Top edge: light-paper segment + dark-graphite segment (leaves 4px left bar & 24x24 hazard corner untouched)
-        if bay_top_x > 4.0 {
-            brush.SetColor(&color_hex(0xAEB4AF, 1.0));
-            rt.FillRectangle(
-                &D2D_RECT_F {
-                    left: 4.0,
-                    top: 0.0,
-                    right: bay_top_x,
-                    bottom: px1,
-                },
-                brush,
-            );
-        }
-        let top_dark_end = (width - 24.0).max(bay_top_x);
-        if top_dark_end > bay_top_x {
-            brush.SetColor(&color_hex(0x363E47, 1.0));
-            rt.FillRectangle(
-                &D2D_RECT_F {
-                    left: bay_top_x,
-                    top: 0.0,
-                    right: top_dark_end,
-                    bottom: px1,
-                },
-                brush,
-            );
-        }
-
-        // Right edge: dark-graphite segment below 24x24 hazard corner
-        if band1_right_end > 24.0 {
-            brush.SetColor(&color_hex(0x363E47, 1.0));
-            rt.FillRectangle(
-                &D2D_RECT_F {
-                    left: width - px1,
-                    top: 24.0,
-                    right: width,
-                    bottom: band1_right_end,
-                },
-                brush,
-            );
-        }
-
-        if !collapsed && body_bottom > BAND1_H {
-            // Expanded body left & right edges below Band 1 down to the bottom semantic bar
-            brush.SetColor(&color_hex(0xAEB4AF, 1.0));
-            rt.FillRectangle(
-                &D2D_RECT_F {
-                    left: 0.0,
-                    top: BAND1_H,
-                    right: px1,
-                    bottom: body_bottom,
-                },
-                brush,
-            );
-            rt.FillRectangle(
-                &D2D_RECT_F {
-                    left: width - px1,
-                    top: BAND1_H,
-                    right: width,
-                    bottom: body_bottom,
-                },
-                brush,
-            );
-        }
-    }
-}
-
-fn fill_polygon(
-    factory: &ID2D1Factory,
-    rt: &ID2D1HwndRenderTarget,
-    brush: &ID2D1SolidColorBrush,
-    pts: &[D2D_POINT_2F],
-) {
+fn create_polygon_geo(factory: &ID2D1Factory, pts: &[D2D_POINT_2F]) -> Option<ID2D1PathGeometry> {
     if pts.len() < 3 {
-        return;
+        return None;
     }
     unsafe {
-        let Ok(geo) = factory.CreatePathGeometry() else {
-            return;
-        };
-        let Ok(sink) = geo.Open() else {
-            return;
-        };
+        let geo = factory.CreatePathGeometry().ok()?;
+        let sink = geo.Open().ok()?;
         sink.BeginFigure(pts[0], D2D1_FIGURE_BEGIN_FILLED);
         sink.AddLines(&pts[1..]);
         sink.EndFigure(D2D1_FIGURE_END_CLOSED);
         let _ = sink.Close();
-        rt.FillGeometry(&geo, brush, None);
+        Some(geo)
     }
 }
 
-fn draw_hazard_corner(
-    factory: &ID2D1Factory,
-    rt: &ID2D1HwndRenderTarget,
+/// Push a geometry-masked layer safely, immediately dropping the `ManuallyDrop` COM ref.
+unsafe fn push_geo_layer(
+    rt: &ID2D1DCRenderTarget,
+    layer: &ID2D1Layer,
+    bounds: RectF,
+    geo: &ID2D1PathGeometry,
+    opacity: f32,
+) {
+    let mut params = D2D1_LAYER_PARAMETERS {
+        contentBounds: bounds.to_d2d(),
+        geometricMask: ManuallyDrop::new(Some(geo.clone().into())),
+        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        maskTransform: Matrix3x2::identity(),
+        opacity: opacity.clamp(0.0, 1.0),
+        opacityBrush: ManuallyDrop::new(None),
+        layerOptions: D2D1_LAYER_OPTIONS_NONE,
+    };
+    rt.PushLayer(&params, layer);
+    ManuallyDrop::drop(&mut params.geometricMask);
+    ManuallyDrop::drop(&mut params.opacityBrush);
+}
+
+fn shell_chamfer_corner(edge: DockEdge) -> ChamferCorner {
+    match edge {
+        DockEdge::Right | DockEdge::Bottom => ChamferCorner::TopLeft,
+        DockEdge::Left => ChamferCorner::TopRight,
+        DockEdge::Top => ChamferCorner::BottomLeft,
+    }
+}
+
+fn draw_grid_bg(rt: &ID2D1DCRenderTarget, brush: &ID2D1SolidColorBrush, rect: RectF, step: f32) {
+    unsafe {
+        brush.SetColor(&color_hex(COL_INK, 0.068));
+        let mut x = rect.l + step;
+        while x < rect.r {
+            rt.FillRectangle(
+                &D2D_RECT_F {
+                    left: x,
+                    top: rect.t,
+                    right: x + 1.0,
+                    bottom: rect.b,
+                },
+                brush,
+            );
+            x += step;
+        }
+        let mut y = rect.t + step;
+        while y < rect.b {
+            rt.FillRectangle(
+                &D2D_RECT_F {
+                    left: rect.l,
+                    top: y,
+                    right: rect.r,
+                    bottom: y + 1.0,
+                },
+                brush,
+            );
+            y += step;
+        }
+    }
+}
+
+fn draw_dashed_hline(
+    rt: &ID2D1DCRenderTarget,
     brush: &ID2D1SolidColorBrush,
-    width: f32,
-    size: f32,
+    l: f32,
+    r: f32,
+    y: f32,
+    dash: f32,
+    gap: f32,
 ) {
     unsafe {
-        let x0 = width - size;
-        // Fill upper-right triangle T: (x0, 0), (width, 0), (width, size)
-        brush.SetColor(&color_hex(0x20262C, 0.98));
-        fill_polygon(
-            factory,
-            rt,
-            brush,
-            &[
-                D2D_POINT_2F { x: x0, y: 0.0 },
-                D2D_POINT_2F { x: width, y: 0.0 },
-                D2D_POINT_2F { x: width, y: size },
-            ],
-        );
+        let mut x = l;
+        while x < r {
+            let x2 = (x + dash).min(r);
+            rt.FillRectangle(
+                &D2D_RECT_F {
+                    left: x,
+                    top: y,
+                    right: x2,
+                    bottom: y + 1.0,
+                },
+                brush,
+            );
+            x += dash + gap;
+        }
+    }
+}
 
-        // True '/' hazard stripes (u + v = const), perpendicular to the hypotenuse.
-        // u = x - x0 in [0, size], v = y in [0, size], inside T iff v <= u.
-        // On hypotenuse (u == v): u = v = c * 0.5
-        // On top edge (v == 0):   u = c  (for c <= size)
-        // On right edge (u == S): v = c - size  (for c >= size)
-        brush.SetColor(&color_hex(0xFFD802, 0.98));
-        let p_hyp = |c: f32| D2D_POINT_2F {
-            x: x0 + c * 0.5,
-            y: c * 0.5,
-        };
-        let p_top = |c: f32| D2D_POINT_2F {
-            x: x0 + c,
-            y: 0.0,
-        };
-        let p_right = |c: f32| D2D_POINT_2F {
-            x: width,
-            y: c - size,
-        };
+fn draw_dashed_rect(
+    rt: &ID2D1DCRenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    rect: RectF,
+    dash: f32,
+    gap: f32,
+) {
+    draw_dashed_hline(rt, brush, rect.l, rect.r, rect.t, dash, gap);
+    draw_dashed_hline(rt, brush, rect.l, rect.r, rect.b - 1.0, dash, gap);
+    unsafe {
+        let mut y = rect.t;
+        while y < rect.b {
+            let y2 = (y + dash).min(rect.b);
+            rt.FillRectangle(
+                &D2D_RECT_F {
+                    left: rect.l,
+                    top: y,
+                    right: rect.l + 1.0,
+                    bottom: y2,
+                },
+                brush,
+            );
+            rt.FillRectangle(
+                &D2D_RECT_F {
+                    left: rect.r - 1.0,
+                    top: y,
+                    right: rect.r,
+                    bottom: y2,
+                },
+                brush,
+            );
+            y += dash + gap;
+        }
+    }
+}
 
-        let max_c = size * 2.0;
-        for &(raw_c0, raw_c1) in &[
-            (0.0f32, 5.66f32),
-            (11.31, 16.97),
-            (22.63, 28.28),
-            (33.94, 39.60),
-            (45.25, 50.91),
-            (56.57, 62.23),
-        ] {
-            let c0 = raw_c0.min(max_c);
-            let c1 = raw_c1.min(max_c);
-            if c1 <= c0 {
-                continue;
+/// Static crisp 4px/4px diagonal hazard stripes (no hover scroll/skew).
+/// Single batched PathGeometry + axis-aligned clip (zero software ID2D1Layer).
+fn draw_hazard_stripes(
+    factory: &ID2D1Factory,
+    rt: &ID2D1DCRenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    bounds: RectF,
+    tone: ShellTone,
+    mirrored_left: bool,
+) {
+    let (stripe_fg, stripe_bg) = match tone {
+        ShellTone::Caution => (COL_YELLOW, COL_INK),
+        ShellTone::Unread => (COL_BLUE, 0x1B2229),
+        ShellTone::Standby => (0x8B9398, 0x242A30),
+    };
+    unsafe {
+        rt.PushAxisAlignedClip(&bounds.to_d2d(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+        brush.SetColor(&color_hex(stripe_bg, 1.0));
+        rt.FillRectangle(&bounds.to_d2d(), brush);
+
+        if let Ok(geo) = factory.CreatePathGeometry() {
+            if let Ok(sink) = geo.Open() {
+                let diag_span = bounds.w() + bounds.h();
+                let stripe_w = 4.0 * std::f32::consts::SQRT_2; // 4px perpendicular stripe width
+                let period = stripe_w * 2.0; // 4px fg + 4px bg = 8px perpendicular period
+                let mut s = -bounds.h() - period;
+                while s < diag_span + period {
+                    if mirrored_left {
+                        sink.BeginFigure(
+                            D2D_POINT_2F { x: bounds.l + s, y: bounds.t },
+                            D2D1_FIGURE_BEGIN_FILLED,
+                        );
+                        sink.AddLines(&[
+                            D2D_POINT_2F { x: bounds.l + s + stripe_w, y: bounds.t },
+                            D2D_POINT_2F { x: bounds.l + s + stripe_w + bounds.h(), y: bounds.b },
+                            D2D_POINT_2F { x: bounds.l + s + bounds.h(), y: bounds.b },
+                        ]);
+                    } else {
+                        sink.BeginFigure(
+                            D2D_POINT_2F { x: bounds.l + s, y: bounds.t },
+                            D2D1_FIGURE_BEGIN_FILLED,
+                        );
+                        sink.AddLines(&[
+                            D2D_POINT_2F { x: bounds.l + s + stripe_w, y: bounds.t },
+                            D2D_POINT_2F { x: bounds.l + s + stripe_w - bounds.h(), y: bounds.b },
+                            D2D_POINT_2F { x: bounds.l + s - bounds.h(), y: bounds.b },
+                        ]);
+                    }
+                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                    s += period;
+                }
+                let _ = sink.Close();
+                brush.SetColor(&color_hex(stripe_fg, 1.0));
+                rt.FillGeometry(&geo, brush, None);
             }
-            if c1 <= size {
-                fill_polygon(
-                    factory,
-                    rt,
+        }
+
+        rt.PopAxisAlignedClip();
+    }
+}
+
+/// 4-corner L-bracket reticles strictly inside `rect` (or scaled outward around center).
+fn draw_reticles_4corner(
+    rt: &ID2D1DCRenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    rect: RectF,
+    arm: f32,
+    stroke: f32,
+    scale: f32,
+    opacity: f32,
+    color_rgb: u32,
+) {
+    if opacity <= 0.01 {
+        return;
+    }
+    let cx = (rect.l + rect.r) * 0.5;
+    let cy = (rect.t + rect.b) * 0.5;
+    let hw = rect.w() * 0.5 * scale;
+    let hh = rect.h() * 0.5 * scale;
+    let l = cx - hw;
+    let t = cy - hh;
+    let r = cx + hw;
+    let b = cy + hh;
+    unsafe {
+        brush.SetColor(&color_hex(color_rgb, opacity));
+        // Top-left
+        rt.FillRectangle(&D2D_RECT_F { left: l, top: t, right: l + arm, bottom: t + stroke }, brush);
+        rt.FillRectangle(&D2D_RECT_F { left: l, top: t, right: l + stroke, bottom: t + arm }, brush);
+        // Top-right
+        rt.FillRectangle(&D2D_RECT_F { left: r - arm, top: t, right: r, bottom: t + stroke }, brush);
+        rt.FillRectangle(&D2D_RECT_F { left: r - stroke, top: t, right: r, bottom: t + arm }, brush);
+        // Bottom-left
+        rt.FillRectangle(&D2D_RECT_F { left: l, top: b - stroke, right: l + arm, bottom: b }, brush);
+        rt.FillRectangle(&D2D_RECT_F { left: l, top: b - arm, right: l + stroke, bottom: b }, brush);
+        // Bottom-right
+        rt.FillRectangle(&D2D_RECT_F { left: r - arm, top: b - stroke, right: r, bottom: b }, brush);
+        rt.FillRectangle(&D2D_RECT_F { left: r - stroke, top: b - arm, right: r, bottom: b }, brush);
+    }
+}
+
+/// 105° angled white sheen sweep across `rect` (`progress` in 0.0..=1.0).
+fn draw_sheen_105(
+    rt: &ID2D1DCRenderTarget,
+    rect: RectF,
+    progress: f32,
+    peak_alpha: f32,
+) {
+    if progress <= 0.0 || progress >= 1.0 || rect.w() <= 1.0 || rect.h() <= 1.0 {
+        return;
+    }
+    let band_w = rect.w() * 0.42;
+    let x_center = lerp(rect.r + band_w * 0.5, rect.l - band_w * 0.5, progress);
+    let skew = rect.h() * 0.268; // tan(15°) ≈ 105° from horizontal
+    let stops = [
+        D2D1_GRADIENT_STOP {
+            position: 0.0,
+            color: color_hex(0xFFFFFF, 0.0),
+        },
+        D2D1_GRADIENT_STOP {
+            position: 0.5,
+            color: color_hex(0xFFFFFF, peak_alpha),
+        },
+        D2D1_GRADIENT_STOP {
+            position: 1.0,
+            color: color_hex(0xFFFFFF, 0.0),
+        },
+    ];
+    unsafe {
+        let Ok(sc) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+        else {
+            return;
+        };
+        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: D2D_POINT_2F {
+                x: x_center - band_w * 0.5 + skew * 0.5,
+                y: rect.t,
+            },
+            endPoint: D2D_POINT_2F {
+                x: x_center + band_w * 0.5 - skew * 0.5,
+                y: rect.b,
+            },
+        };
+        if let Ok(lg) = rt.CreateLinearGradientBrush(&props, None, &sc) {
+            rt.PushAxisAlignedClip(&rect.to_d2d(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            rt.FillRectangle(&rect.to_d2d(), &lg);
+            rt.PopAxisAlignedClip();
+        }
+    }
+}
+
+fn draw_jump_ribbon(
+    factory: &ID2D1Factory,
+    rt: &ID2D1DCRenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    fmt: &IDWriteTextFormat,
+    area: RectF,
+    progress: f32,
+    mirrored_left: bool,
+    text: &str,
+    text_rgb: u32,
+) {
+    if progress <= 0.01 {
+        return;
+    }
+    let e = EASE_OP.eval(progress.clamp(0.0, 1.0));
+    let target_w = (area.w() * 0.88).min(216.0);
+    let cur_w = target_w * e;
+    let slant = (14.0 * e).min(cur_w);
+    let pts = if mirrored_left {
+        [
+            D2D_POINT_2F {
+                x: area.r - cur_w + slant,
+                y: area.t,
+            },
+            D2D_POINT_2F {
+                x: area.r,
+                y: area.t,
+            },
+            D2D_POINT_2F {
+                x: area.r,
+                y: area.b,
+            },
+            D2D_POINT_2F {
+                x: area.r - cur_w,
+                y: area.b,
+            },
+        ]
+    } else {
+        [
+            D2D_POINT_2F {
+                x: area.l,
+                y: area.t,
+            },
+            D2D_POINT_2F {
+                x: area.l + cur_w,
+                y: area.t,
+            },
+            D2D_POINT_2F {
+                x: area.l + cur_w - slant,
+                y: area.b,
+            },
+            D2D_POINT_2F {
+                x: area.l,
+                y: area.b,
+            },
+        ]
+    };
+    unsafe {
+        if let Some(poly) = create_polygon_geo(factory, &pts) {
+            brush.SetColor(&color_hex(COL_INK, 1.0));
+            rt.FillGeometry(&poly, brush, None);
+            if let Ok(layer) = rt.CreateLayer(None) {
+                push_geo_layer(rt, &layer, area, &poly, 1.0);
+                let text_rect = if mirrored_left {
+                    RectF::new(area.r - target_w + 18.0, area.t, area.r - 10.0, area.b)
+                } else {
+                    RectF::new(area.l + 10.0, area.t, area.l + target_w - 18.0, area.b)
+                };
+                let tw: Vec<u16> = text.encode_utf16().collect();
+                brush.SetColor(&color_hex(text_rgb, 1.0));
+                rt.DrawText(
+                    &tw,
+                    fmt,
+                    &text_rect.to_d2d(),
                     brush,
-                    &[p_hyp(c0), p_hyp(c1), p_top(c1), p_top(c0)],
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
                 );
-            } else if c0 >= size {
-                fill_polygon(
-                    factory,
-                    rt,
-                    brush,
-                    &[p_hyp(c0), p_hyp(c1), p_right(c1), p_right(c0)],
-                );
-            } else {
-                fill_polygon(
-                    factory,
-                    rt,
-                    brush,
-                    &[
-                        p_hyp(c0),
-                        p_hyp(c1),
-                        p_right(c1),
-                        D2D_POINT_2F { x: width, y: 0.0 },
-                        p_top(c0),
-                    ],
-                );
+                rt.PopLayer();
             }
         }
     }
+}
+
+fn draw_shutter_blade(
+    rt: &ID2D1DCRenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    stage: RectF,
+    sweep: &ShutterSweep,
+    now: Instant,
+) {
+    let Some((cx, cy, rot_deg, bw, opacity)) = sweep.sample(now) else {
+        return;
+    };
+    if opacity <= 0.01 {
+        return;
+    }
+    let (stroke_rgb, keyline_rgb, keyline_a, tint_rgb, tint_a) = sweep.tone.shutter_palette();
+    let blade_h = 680.0;
+    let half_w = bw * 0.5;
+    let half_h = blade_h * 0.5;
+    let edge_w = if sweep.is_close { 2.0 } else { 3.0 };
+
+    unsafe {
+        let mut prev_tx = Matrix3x2::identity();
+        rt.GetTransform(&mut prev_tx);
+        let rot = Matrix3x2::rotation(rot_deg, stage.l + cx, stage.t + cy);
+        rt.SetTransform(&(rot * prev_tx));
+
+        let l = stage.l + cx - half_w;
+        let r = stage.l + cx + half_w;
+        let t = stage.t + cy - half_h;
+        let b = stage.t + cy + half_h;
+
+        // Translucent white fill blade
+        brush.SetColor(&color_hex(0xFFFFFF, 0.93 * opacity));
+        rt.FillRectangle(&D2D_RECT_F { left: l, top: t, right: r, bottom: b }, brush);
+
+        // Subtle inner semantic tint along edges
+        brush.SetColor(&color_hex(tint_rgb, tint_a * opacity));
+        rt.FillRectangle(&D2D_RECT_F { left: l + edge_w, top: t, right: l + edge_w + 10.0, bottom: b }, brush);
+        rt.FillRectangle(&D2D_RECT_F { left: r - edge_w - 10.0, top: t, right: r - edge_w, bottom: b }, brush);
+
+        // Solid semantic double-sided border strokes
+        brush.SetColor(&color_hex(stroke_rgb, opacity));
+        rt.FillRectangle(&D2D_RECT_F { left: l, top: t, right: l + edge_w, bottom: b }, brush);
+        rt.FillRectangle(&D2D_RECT_F { left: r - edge_w, top: t, right: r, bottom: b }, brush);
+
+        // Outer 1px crisp keylines
+        brush.SetColor(&color_hex(keyline_rgb, keyline_a * opacity));
+        rt.FillRectangle(&D2D_RECT_F { left: l - 1.0, top: t, right: l, bottom: b }, brush);
+        rt.FillRectangle(&D2D_RECT_F { left: r, top: t, right: r + 1.0, bottom: b }, brush);
+
+        rt.SetTransform(&prev_tx);
+    }
+}
+
+fn anim_progress(start: Option<Instant>, delay_ms: f32, dur_ms: f32, now: Instant) -> Option<f32> {
+    let s = start?;
+    let elapsed = now.saturating_duration_since(s).as_secs_f32() * 1000.0;
+    if elapsed < delay_ms {
+        return Some(0.0);
+    }
+    let t = (elapsed - delay_ms) / dur_ms.max(1.0);
+    if t >= 1.0 {
+        None
+    } else {
+        Some(t)
+    }
+}
+
+fn clip_rect_for_wipe(rect: RectF, edge: DockEdge, progress: f32) -> RectF {
+    let e = EASE_OP.eval(progress.clamp(0.0, 1.0));
+    match edge {
+        DockEdge::Right => RectF::new(rect.r - rect.w() * e, rect.t, rect.r, rect.b),
+        DockEdge::Left => RectF::new(rect.l, rect.t, rect.l + rect.w() * e, rect.b),
+        DockEdge::Top => RectF::new(rect.l, rect.t, rect.r, rect.t + rect.h() * e),
+        DockEdge::Bottom => RectF::new(rect.l, rect.b - rect.h() * e, rect.r, rect.b),
+    }
+}
+
+fn clip_rect_for_retract(rect: RectF, edge: DockEdge, progress: f32) -> RectF {
+    let rem = (1.0 - EASE_STANDARD.eval(progress.clamp(0.0, 1.0))).max(0.0);
+    match edge {
+        DockEdge::Right => RectF::new(rect.r - rect.w() * rem, rect.t, rect.r, rect.b),
+        DockEdge::Left => RectF::new(rect.l, rect.t, rect.l + rect.w() * rem, rect.b),
+        DockEdge::Top => RectF::new(rect.l, rect.t, rect.r, rect.t + rect.h() * rem),
+        DockEdge::Bottom => RectF::new(rect.l, rect.b - rect.h() * rem, rect.r, rect.b),
+    }
+}
+
+fn compute_scrollbar_thumb(
+    list_top: f32,
+    list_h: f32,
+    content_h: f32,
+    scroll_y: f32,
+    max_scroll_y: f32,
+) -> Option<(f32, f32)> {
+    if !list_h.is_finite()
+        || !content_h.is_finite()
+        || !max_scroll_y.is_finite()
+        || !scroll_y.is_finite()
+        || max_scroll_y <= 1.0
+        || content_h <= 0.0
+        || list_h <= 12.0
+    {
+        return None;
+    }
+    let track_h = (list_h - 8.0).max(4.0);
+    let min_thumb = 24.0_f32.min(track_h);
+    let thumb_h = (track_h * (list_h / content_h)).clamp(min_thumb, track_h);
+    let ratio = (scroll_y / max_scroll_y).clamp(0.0, 1.0);
+    let thumb_top = list_top + 4.0 + ratio * (track_h - thumb_h);
+    Some((thumb_top, thumb_h))
+}
+
+fn click_targets_match(pressed: HitTarget, released: HitTarget) -> bool {
+    if pressed == HitTarget::None || released == HitTarget::None {
+        return false;
+    }
+    if pressed == released {
+        return true;
+    }
+    matches!(
+        (pressed, released),
+        (HitTarget::Silent, HitTarget::Standby) | (HitTarget::Standby, HitTarget::Silent)
+    )
 }
 
 impl AppState {
     fn new(
         hwnd: HWND,
-        eff_dpi: f32,
         config: AppConfig,
         shared: Arc<Mutex<SharedState>>,
         force_refresh: Arc<AtomicBool>,
@@ -510,72 +1266,227 @@ impl AppState {
             unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }
                 .expect("create dwrite factory");
 
+        let dc_props = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            usage: D2D1_RENDER_TARGET_USAGE_NONE,
+            ..Default::default()
+        };
+        let dc_rt = unsafe { d2d_factory.CreateDCRenderTarget(&dc_props) }
+            .expect("create dc render target");
+        let (solid_brush, shell_layer, aux_layer) = unsafe {
+            // CRITICAL: Grayscale antialiasing preserves premultiplied per-pixel alpha!
+            dc_rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let b = dc_rt
+                .CreateSolidColorBrush(&color_hex(COL_INK, 1.0), None)
+                .expect("create solid brush");
+            let l1 = dc_rt.CreateLayer(None).expect("create shell layer");
+            let l2 = dc_rt.CreateLayer(None).expect("create aux layer");
+            (b, l1, l2)
+        };
+
         let yahei = w!("Microsoft YaHei UI");
         let consolas = w!("Consolas");
+        let cmd_font = pick_command_font_family(&dwrite_factory);
 
-        let fmt_mono_kicker = make_text_format_named(
+        let fmt_command_title = make_text_format(
             &dwrite_factory,
-            consolas,
-            9.5,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-            false,
-            DWRITE_WORD_WRAPPING_WRAP,
-        );
-        let fmt_header_title = make_text_format_named(
-            &dwrite_factory,
-            yahei,
-            16.5,
-            DWRITE_FONT_WEIGHT_BOLD,
+            cmd_font,
+            15.0,
+            DWRITE_FONT_WEIGHT_BLACK,
             DWRITE_TEXT_ALIGNMENT_LEADING,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             true,
-            DWRITE_WORD_WRAPPING_WRAP,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
         );
-        let fmt_btn = make_text_format_named(
+        let fmt_mono_kicker = make_text_format(
             &dwrite_factory,
-            yahei,
-            11.0,
-            DWRITE_FONT_WEIGHT_NORMAL,
+            consolas,
+            9.5,
+            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            true,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
+        );
+        let fmt_mono_kicker_r = make_text_format(
+            &dwrite_factory,
+            consolas,
+            9.5,
+            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
+            DWRITE_TEXT_ALIGNMENT_TRAILING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            true,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
+        );
+        let fmt_mono_kicker_c = make_text_format(
+            &dwrite_factory,
+            consolas,
+            9.5,
+            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
             DWRITE_TEXT_ALIGNMENT_CENTER,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             false,
-            DWRITE_WORD_WRAPPING_WRAP,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
         );
-        let fmt_mono_code = make_text_format_named(
+        let fmt_bay_num = make_text_format(
+            &dwrite_factory,
+            consolas,
+            21.0,
+            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
+        );
+        let fmt_bay_label = make_text_format(
             &dwrite_factory,
             consolas,
             9.5,
+            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
+        );
+        let fmt_standby_v_count = make_text_format(
+            &dwrite_factory,
+            consolas,
+            14.0,
+            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
+        );
+        let fmt_standby_h_count = make_text_format(
+            &dwrite_factory,
+            consolas,
+            12.0,
+            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
+        );
+        let fmt_standby_code = make_text_format(
+            &dwrite_factory,
+            consolas,
+            9.5,
+            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
+        );
+        let fmt_chevron = make_text_format(
+            &dwrite_factory,
+            consolas,
+            14.0,
+            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
+        );
+        let fmt_chevron_sm = make_text_format(
+            &dwrite_factory,
+            consolas,
+            12.0,
+            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
+        );
+        let fmt_btn = make_text_format(
+            &dwrite_factory,
+            yahei,
+            10.0,
             DWRITE_FONT_WEIGHT_BOLD,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
+        );
+        let fmt_mono_btn = make_text_format(
+            &dwrite_factory,
+            consolas,
+            10.0,
+            DWRITE_FONT_WEIGHT_BOLD,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
+        );
+        let fmt_mono_code = make_text_format(
+            &dwrite_factory,
+            consolas,
+            9.5,
+            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
             DWRITE_TEXT_ALIGNMENT_LEADING,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             true,
-            DWRITE_WORD_WRAPPING_WRAP,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
         );
-        let fmt_time = make_text_format_named(
+        let fmt_mono_code_r = make_text_format(
             &dwrite_factory,
-            yahei,
+            consolas,
+            9.5,
+            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
+            DWRITE_TEXT_ALIGNMENT_TRAILING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            true,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
+        );
+        let fmt_time = make_text_format(
+            &dwrite_factory,
+            consolas,
             9.5,
             DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_TEXT_ALIGNMENT_TRAILING,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             false,
-            DWRITE_WORD_WRAPPING_WRAP,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
         );
-        let fmt_title = make_text_format_named(
+        let fmt_time_l = make_text_format(
+            &dwrite_factory,
+            consolas,
+            9.5,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
+        );
+        let fmt_card_title = make_text_format(
             &dwrite_factory,
             yahei,
             12.5,
-            DWRITE_FONT_WEIGHT_BOLD,
+            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+            true,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
+        );
+        let fmt_card_body = make_text_format(
+            &dwrite_factory,
+            yahei,
+            11.0,
+            DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_TEXT_ALIGNMENT_LEADING,
             DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
             true,
             DWRITE_WORD_WRAPPING_WRAP,
         );
-        let fmt_body = make_text_format_named(
+        let fmt_cmd_strip = make_text_format(
             &dwrite_factory,
-            yahei,
+            consolas,
             10.5,
             DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -583,27 +1494,87 @@ impl AppState {
             true,
             DWRITE_WORD_WRAPPING_EMERGENCY_BREAK,
         );
-        let fmt_mono_body = make_text_format_named(
+        let fmt_peek_title = make_text_format(
             &dwrite_factory,
-            consolas,
-            9.8,
+            yahei,
+            13.0,
+            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+            true,
+            DWRITE_WORD_WRAPPING_WRAP,
+        );
+        let fmt_peek_body = make_text_format(
+            &dwrite_factory,
+            yahei,
+            11.5,
             DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_TEXT_ALIGNMENT_LEADING,
             DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
             true,
-            DWRITE_WORD_WRAPPING_EMERGENCY_BREAK,
+            DWRITE_WORD_WRAPPING_WRAP,
         );
-        let fmt_empty_title = make_text_format_named(
+        let fmt_peek_timer = make_text_format(
             &dwrite_factory,
-            yahei,
-            13.0,
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            consolas,
+            10.0,
+            DWRITE_FONT_WEIGHT_BOLD,
             DWRITE_TEXT_ALIGNMENT_CENTER,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             false,
-            DWRITE_WORD_WRAPPING_WRAP,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
         );
-        let fmt_empty_sub = make_text_format_named(
+        let fmt_close = make_text_format(
+            &dwrite_factory,
+            consolas,
+            12.0,
+            DWRITE_FONT_WEIGHT_BOLD,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
+        );
+        let fmt_footer_l = make_text_format(
+            &dwrite_factory,
+            consolas,
+            9.5,
+            DWRITE_FONT_WEIGHT_BOLD,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
+        );
+        let fmt_footer_r = make_text_format(
+            &dwrite_factory,
+            consolas,
+            9.5,
+            DWRITE_FONT_WEIGHT_BOLD,
+            DWRITE_TEXT_ALIGNMENT_TRAILING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
+        );
+        let fmt_watermark = make_text_format(
+            &dwrite_factory,
+            consolas,
+            46.0,
+            DWRITE_FONT_WEIGHT_BLACK,
+            DWRITE_TEXT_ALIGNMENT_TRAILING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
+        );
+        let fmt_empty_code = make_text_format(
+            &dwrite_factory,
+            consolas,
+            10.0,
+            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
+        );
+        let fmt_empty_sub = make_text_format(
             &dwrite_factory,
             yahei,
             11.0,
@@ -613,500 +1584,270 @@ impl AppState {
             false,
             DWRITE_WORD_WRAPPING_WRAP,
         );
-        let fmt_close = make_text_format_named(
-            &dwrite_factory,
-            yahei,
-            13.0,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_TEXT_ALIGNMENT_CENTER,
-            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-            false,
-            DWRITE_WORD_WRAPPING_WRAP,
-        );
-        let fmt_unread = make_text_format_named(
-            &dwrite_factory,
-            yahei,
-            9.0,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_TEXT_ALIGNMENT_CENTER,
-            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-            false,
-            DWRITE_WORD_WRAPPING_WRAP,
-        );
-        let fmt_card_log = make_text_format_named(
+        let fmt_ribbon = make_text_format(
             &dwrite_factory,
             consolas,
-            8.2,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-            false,
-            DWRITE_WORD_WRAPPING_WRAP,
-        );
-        let fmt_card_bracket = make_text_format_named(
-            &dwrite_factory,
-            consolas,
-            9.0,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_TEXT_ALIGNMENT_CENTER,
-            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-            false,
-            DWRITE_WORD_WRAPPING_WRAP,
-        );
-        let fmt_bay_count = make_text_format_named(
-            &dwrite_factory,
-            consolas,
-            20.5,
-            DWRITE_FONT_WEIGHT_BOLD,
-            DWRITE_TEXT_ALIGNMENT_CENTER,
-            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-            false,
-            DWRITE_WORD_WRAPPING_WRAP,
-        );
-        let fmt_bay_kicker = make_text_format_named(
-            &dwrite_factory,
-            consolas,
-            8.5,
-            DWRITE_FONT_WEIGHT_BOLD,
-            DWRITE_TEXT_ALIGNMENT_CENTER,
-            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-            false,
-            DWRITE_WORD_WRAPPING_WRAP,
-        );
-        let fmt_collapsed_status = make_text_format_named(
-            &dwrite_factory,
-            yahei,
-            11.5,
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            9.5,
+            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
             DWRITE_TEXT_ALIGNMENT_LEADING,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             true,
-            DWRITE_WORD_WRAPPING_WRAP,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
         );
-        let fmt_footer = make_text_format_named(
+        let fmt_ribbon_r = make_text_format(
             &dwrite_factory,
             consolas,
-            9.0,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-            false,
-            DWRITE_WORD_WRAPPING_WRAP,
-        );
-        let fmt_footer_bold = make_text_format_named(
-            &dwrite_factory,
-            consolas,
-            9.0,
-            DWRITE_FONT_WEIGHT_BOLD,
+            9.5,
+            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
             DWRITE_TEXT_ALIGNMENT_TRAILING,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            true,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
+        );
+        let fmt_toast = make_text_format(
+            &dwrite_factory,
+            yahei,
+            10.0,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             false,
-            DWRITE_WORD_WRAPPING_WRAP,
+            DWRITE_WORD_WRAPPING_NO_WRAP,
+        );
+
+        let mon = target_dock_monitor(true);
+        let eff_dpi = compute_effective_dpi_for_monitor(mon.work, mon.dpi);
+        let dims = dims_for_edge(config.dock_edge);
+        let items: Vec<NotifItem> = shared
+            .lock()
+            .ok()
+            .map(|g| {
+                g.history
+                    .items
+                    .iter()
+                    .filter(|i| i.is_antigravity())
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let unread_count = items.iter().filter(|i| !i.read).count();
+        let initial_view = if unread_count > 0 {
+            ViewState::Standby
+        } else {
+            ViewState::Silent
+        };
+        let (init_w, init_h) = match initial_view {
+            ViewState::Silent => (dims.silent_w, dims.silent_h),
+            _ => (dims.standby_w, dims.standby_h),
+        };
+        let init_cut = outer_chamfer_for_state(initial_view);
+        let init_sh = shadow_offset_for_state(initial_view);
+        let now = Instant::now();
+        let known_visible_keys: HashSet<String> = items.iter().map(|i| i.key.clone()).collect();
+        let mut card_anims = HashMap::new();
+        for item in &items {
+            card_anims.insert(item.key.clone(), CardAnimState::new(item.read));
+        }
+
+        let (_, fx_side) = compute_docked_shell_rect(
+            mon.work,
+            eff_dpi,
+            config.dock_edge,
+            config.dock_offset_dip,
+            init_w,
+            init_h,
+            dims.expanded_w,
+            dims.expanded_h,
         );
 
         let mut this = Self {
             hwnd,
-            eff_dpi: eff_dpi.max(96.0),
+            eff_dpi,
+            monitor_work: mon.work,
+            prefer_secondary: true,
+            fx_side,
+            reduced_motion: !system_animations_enabled(),
             config,
             shared,
+            cached_items: items.clone(),
+            card_layout_cache: HashMap::new(),
             force_refresh,
             stop_flag,
             tray_icon,
             d2d_factory,
             dwrite_factory,
-            render_target: None,
+            dc_rt,
+            solid_brush,
+            shell_layer,
+            aux_layer,
+            surface: LayeredSurface::new(),
+            fmt_command_title,
             fmt_mono_kicker,
-            fmt_header_title,
+            fmt_mono_kicker_r,
+            fmt_mono_kicker_c,
+            fmt_bay_num,
+            fmt_bay_label,
+            fmt_standby_v_count,
+            fmt_standby_h_count,
+            fmt_standby_code,
+            fmt_chevron,
+            fmt_chevron_sm,
             fmt_btn,
+            fmt_mono_btn,
             fmt_mono_code,
+            fmt_mono_code_r,
             fmt_time,
-            fmt_title,
-            fmt_body,
-            fmt_mono_body,
-            fmt_empty_title,
-            fmt_empty_sub,
+            fmt_time_l,
+            fmt_card_title,
+            fmt_card_body,
+            fmt_cmd_strip,
+            fmt_peek_title,
+            fmt_peek_body,
+            fmt_peek_timer,
             fmt_close,
-            fmt_unread,
-            fmt_card_log,
-            fmt_card_bracket,
-            fmt_bay_count,
-            fmt_bay_kicker,
-            fmt_collapsed_status,
-            fmt_footer,
-            fmt_footer_bold,
-            collapsed: false,
-            expanded_height_px: 700,
-            known_visible_keys: HashSet::new(),
+            fmt_footer_l,
+            fmt_footer_r,
+            fmt_watermark,
+            fmt_empty_code,
+            fmt_empty_sub,
+            fmt_ribbon,
+            fmt_ribbon_r,
+            fmt_toast,
+            view: initial_view,
+            peek_item_key: items.iter().find(|i| !i.read).map(|i| i.key.clone()),
+            peek_remaining_ms: PEEK_DURATION_MS,
+            peek_hover_hold: false,
+            peek_locked_label: None,
+            peek_ribbon: None,
+            peek_body_retract_start: None,
+            peek_cached_height_dip: 118.0,
+            known_visible_keys,
+            shell_w_anim: FloatAnim::new(init_w, init_w, now, 0.0, 1.0, EASE_OP),
+            shell_h_anim: FloatAnim::new(init_h, init_h, now, 0.0, 1.0, EASE_OP),
+            cut_anim: FloatAnim::new(init_cut, init_cut, now, 0.0, 1.0, EASE_OP),
+            sh_off_anim: FloatAnim::new(init_sh, init_sh, now, 0.0, 1.0, EASE_OP),
+            shell_w_cur: init_w,
+            shell_h_cur: init_h,
+            last_expand_origin: None,
+            shutter: None,
+            signal_wipe_start: None,
+            reticles: None,
+            wake_start: None,
+            retreat_view: None,
+            retreat_start: None,
+            standby_wake_start: None,
+            standby_retract_start: None,
+            pending_reveal: None,
+            count_anim: None,
+            last_displayed_count: unread_count,
+            dwell_start: None,
+            silent_grace_until: None,
+            busy_lock: false,
+            pending_actions: Vec::new(),
+            last_frame_ts: now,
+            anim_timer_active: false,
+            pointer_inside_shell: false,
+            hover_x: -100.0,
+            hover_y: -100.0,
+            last_hover_target: HitTarget::None,
+            pressed_target: HitTarget::None,
+            last_shell_win_off: (0, 0),
+            last_win_rc: RECT::default(),
+            last_shell_rc: RECT::default(),
+            menu_open: false,
+            last_blank_collapse_at: None,
+            exp_header_hover_t: 0.0,
+            exp_header_sheen: None,
+            peek_body_hover_t: 0.0,
+            peek_body_sheen: None,
+            peek_close_hover_t: 0.0,
+            peek_close_sheen: None,
+            standby_hover_t: 0.0,
+            standby_sheen: None,
+            silent_hover_t: 0.0,
+            toolbar_hover_t: [0.0; 4],
             scroll_y: 0.0,
+            scroll_target_y: 0.0,
             max_scroll_y: 0.0,
-            hover_x: -1.0,
-            hover_y: -1.0,
-            hover_inside: false,
             toast_text: None,
-            on_secondary: false,
-            relocated_from_secondary: false,
-            saved_secondary_rect: None,
-            resizing: ResizeEdge::None,
-            resize_start_cursor: POINT::default(),
-            resize_start_rect: RECT::default(),
-            header_hits: Vec::new(),
+            card_anims,
+            list_is_jumping: false,
+            peek_body_hit: RectF::new(0.0, 0.0, 0.0, 0.0),
+            peek_close_hit: RectF::new(0.0, 0.0, 0.0, 0.0),
+            peek_read_hit: RectF::new(0.0, 0.0, 0.0, 0.0),
+            peek_expand_hit: RectF::new(0.0, 0.0, 0.0, 0.0),
+            exp_header_hit: RectF::new(0.0, 0.0, 0.0, 0.0),
+            toolbar_hits: Vec::new(),
             card_hits: Vec::new(),
         };
-        this.ensure_render_target();
+        this.peek_cached_height_dip = this.measure_peek_height(&items);
         this
     }
 
-    fn client_px(&self) -> (u32, u32) {
-        let mut rc = RECT::default();
-        unsafe {
-            let _ = GetClientRect(self.hwnd, &mut rc);
-        }
-        (
-            (rc.right - rc.left).max(1) as u32,
-            (rc.bottom - rc.top).max(1) as u32,
-        )
-    }
-
-    fn px_to_dip(&self, px: f32) -> f32 {
-        px * 96.0 / self.eff_dpi.max(96.0)
-    }
-
-    fn ensure_render_target(&mut self) {
-        if self.render_target.is_some() {
-            return;
-        }
-        let (w, h) = self.client_px();
-        let props = D2D1_RENDER_TARGET_PROPERTIES {
-            r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: self.eff_dpi,
-            dpiY: self.eff_dpi,
-            ..Default::default()
-        };
-        let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
-            hwnd: self.hwnd,
-            pixelSize: D2D_SIZE_U { width: w, height: h },
-            presentOptions: D2D1_PRESENT_OPTIONS_NONE,
-        };
-        if let Ok(rt) = unsafe { self.d2d_factory.CreateHwndRenderTarget(&props, &hwnd_props) } {
-            unsafe {
-                rt.SetDpi(self.eff_dpi, self.eff_dpi);
-                rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
-            }
-            self.render_target = Some(rt);
-        }
-    }
-
-    fn resize_render_target(&mut self, width_px: u32, height_px: u32) {
-        if let Some(rt) = &self.render_target {
-            let size = D2D_SIZE_U {
-                width: width_px.max(1),
-                height: height_px.max(1),
-            };
-            let _ = unsafe { rt.Resize(&size) };
-        }
-    }
-
-    fn refresh_scale(&mut self) {
-        let next = effective_dpi_for_window(self.hwnd).max(96.0);
-        self.eff_dpi = next;
-        if let Some(rt) = &self.render_target {
-            unsafe {
-                rt.SetDpi(next, next);
-            }
-        }
-    }
-
-    fn request_repaint(&self) {
-        unsafe {
-            let _ = InvalidateRect(self.hwnd, None, false);
-        }
-    }
-
-    fn show_toast(&mut self, text: &str) {
-        self.toast_text = Some(text.to_string());
-        unsafe {
-            let _ = SetTimer(self.hwnd, TIMER_HIDE_TOAST, 1500, None);
-        }
-        self.request_repaint();
-    }
-
-    fn collapsed_height_px(&self) -> i32 {
-        (COLLAPSED_H * self.eff_dpi / 96.0).round() as i32
-    }
-
-    fn sync_known_visible_keys(&mut self) {
-        self.known_visible_keys = self
-            .visible_items()
-            .into_iter()
-            .map(|i| i.key)
-            .collect();
-    }
-
-    fn collapse(&mut self) {
-        if self.collapsed {
-            return;
-        }
-        let mut rc = RECT::default();
-        let ok = unsafe { GetWindowRect(self.hwnd, &mut rc).is_ok() };
-        if !ok {
-            return;
-        }
-        let w = rc.right - rc.left;
-        let h = rc.bottom - rc.top;
-        let min_exp_h = (260.0 * self.eff_dpi / 96.0).round() as i32;
-        self.expanded_height_px = h.max(min_exp_h);
-        self.collapsed = true;
-        let ch = self.collapsed_height_px();
-        self.move_window_no_save(rc.left, rc.top, w, ch, true);
-    }
-
-    fn expand(&mut self) {
-        if !self.collapsed {
-            return;
-        }
-        let mut rc = RECT::default();
-        let ok = unsafe { GetWindowRect(self.hwnd, &mut rc).is_ok() };
-        if !ok {
-            return;
-        }
-        let w = rc.right - rc.left;
-        let min_exp_h = (260.0 * self.eff_dpi / 96.0).round() as i32;
-        let target_h = self.expanded_height_px.max(min_exp_h);
-        let (nx, ny, nw, nh) =
-            clamp_rect_to_nearest_monitor(rc.left, rc.top, w, target_h)
-                .unwrap_or((rc.left, rc.top, w, target_h));
-        self.collapsed = false;
-        self.move_window_no_save(nx, ny, nw, nh, true);
-    }
-
-    fn save_window_rect(&mut self) {
-        let mut rc = RECT::default();
-        unsafe {
-            if GetWindowRect(self.hwnd, &mut rc).is_ok() {
-                let w = rc.right - rc.left;
-                let h = rc.bottom - rc.top;
-                if self.collapsed {
-                    if w >= 160 {
-                        self.config.x = Some(rc.left);
-                        self.config.y = Some(rc.top);
-                        self.config.width = Some(w);
-                        self.config.height = Some(self.expanded_height_px);
-                        save_config(&self.config);
-                    }
-                } else if w >= 160 && h >= 200 {
-                    self.expanded_height_px = h;
-                    self.config.x = Some(rc.left);
-                    self.config.y = Some(rc.top);
-                    self.config.width = Some(w);
-                    self.config.height = Some(h);
-                    save_config(&self.config);
-                }
-            }
-        }
-    }
-
-    fn apply_topmost(&self) {
-        unsafe {
-            let insert_after = if self.config.topmost {
-                HWND_TOPMOST
-            } else {
-                HWND_NOTOPMOST
-            };
-            let _ = SetWindowPos(
-                self.hwnd,
-                insert_after,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-            );
-        }
-    }
-
-    fn move_window_no_save(&mut self, x: i32, y: i32, w: i32, h: i32, show: bool) {
-        unsafe {
-            let insert_after = if self.config.topmost {
-                HWND_TOPMOST
-            } else {
-                HWND_NOTOPMOST
-            };
-            let mut flags = SWP_NOACTIVATE | SWP_FRAMECHANGED;
-            if show {
-                flags |= SWP_SHOWWINDOW;
-            }
-            let _ = SetWindowPos(self.hwnd, insert_after, x, y, w, h, flags);
-            self.refresh_scale();
-            let (cw, ch) = self.client_px();
-            self.resize_render_target(cw, ch);
-        }
-        self.request_repaint();
-    }
-
-    fn ensure_on_screen(&mut self) {
-        let mut rc = RECT::default();
-        let ok = unsafe { GetWindowRect(self.hwnd, &mut rc).is_ok() };
-        if !ok {
-            return;
-        }
-        let w = rc.right - rc.left;
-        let h = rc.bottom - rc.top;
-        if !rect_intersects_any_monitor(rc.left, rc.top, w, h) {
-            self.saved_secondary_rect = Some((rc.left, rc.top, w, h));
-            self.relocated_from_secondary = true;
-            let p = default_secondary_right_rect();
-            let visible = unsafe { IsWindowVisible(self.hwnd).as_bool() };
-            self.move_window_no_save(p.x, p.y, p.width, p.height, visible);
-        }
-    }
-
-    fn handle_display_change(&mut self) {
-        let mut rc = RECT::default();
-        let ok = unsafe { GetWindowRect(self.hwnd, &mut rc).is_ok() };
-        if !ok {
-            return;
-        }
-        let w = rc.right - rc.left;
-        let h = rc.bottom - rc.top;
-        let visible = unsafe { IsWindowVisible(self.hwnd).as_bool() };
-        let has_sec = has_secondary_monitor();
-        let on_screen = rect_intersects_any_monitor(rc.left, rc.top, w, h);
-        let min_h = if self.collapsed {
-            self.collapsed_height_px()
-        } else {
-            200
-        };
-
-        if !on_screen || (self.on_secondary && !has_sec) {
-            if self.saved_secondary_rect.is_none() {
-                self.saved_secondary_rect = Some((rc.left, rc.top, w, h));
-            }
-            self.relocated_from_secondary = true;
-            self.on_secondary = false;
-            let p = default_secondary_right_rect();
-            let target_h = if self.collapsed {
-                self.expanded_height_px = p.height;
-                (COLLAPSED_H * p.eff_dpi / 96.0).round() as i32
-            } else {
-                self.expanded_height_px = p.height;
-                p.height
-            };
-            self.move_window_no_save(p.x, p.y, p.width, target_h, visible);
-        } else if self.relocated_from_secondary && has_sec {
-            let (rx, ry, rw, rh) = match self.saved_secondary_rect {
-                Some((sx, sy, sw, sh)) if is_rect_on_secondary_monitor(sx, sy, sw, sh) => {
-                    (sx, sy, sw, sh)
-                }
-                _ => {
-                    let p = default_secondary_right_rect();
-                    (p.x, p.y, p.width, p.height)
-                }
-            };
-            self.relocated_from_secondary = false;
-            self.on_secondary = true;
-            if self.collapsed {
-                self.move_window_no_save(rx, ry, rw, self.collapsed_height_px(), visible);
-            } else {
-                self.expanded_height_px = rh;
-                self.move_window_no_save(rx, ry, rw, rh, visible);
-            }
-        } else if let Some((nx, ny, nw, nh)) =
-            clamp_rect_to_nearest_monitor_with_min_h(rc.left, rc.top, w, h, min_h)
-        {
-            self.move_window_no_save(nx, ny, nw, nh, visible);
-        } else {
-            self.refresh_scale();
-            let (cw, ch) = self.client_px();
-            self.resize_render_target(cw, ch);
-            self.request_repaint();
-        }
-    }
-
-    fn dock_to_secondary_right(&mut self) {
-        let placement = default_secondary_right_rect();
-        self.collapsed = false;
-        self.expanded_height_px = placement.height;
-        self.move_window_no_save(
-            placement.x,
-            placement.y,
-            placement.width,
-            placement.height,
-            true,
-        );
-        self.on_secondary = is_rect_on_secondary_monitor(
-            placement.x,
-            placement.y,
-            placement.width,
-            placement.height,
-        );
-        self.relocated_from_secondary = false;
-        self.saved_secondary_rect = if self.on_secondary {
-            Some((placement.x, placement.y, placement.width, placement.height))
-        } else {
-            None
-        };
-        self.config.x = Some(placement.x);
-        self.config.y = Some(placement.y);
-        self.config.width = Some(placement.width);
-        self.config.height = Some(placement.height);
-        save_config(&self.config);
+    fn reload_items_cache(&mut self) {
+        let items: Vec<NotifItem> = self
+            .shared
+            .lock()
+            .ok()
+            .map(|guard| {
+                guard
+                    .history
+                    .items
+                    .iter()
+                    .filter(|i| i.is_antigravity())
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let alive: HashSet<&str> = items.iter().map(|i| i.key.as_str()).collect();
+        self.card_layout_cache
+            .retain(|k, _| alive.contains(k.as_str()));
+        self.cached_items = items;
     }
 
     fn visible_items(&self) -> Vec<NotifItem> {
-        let Ok(guard) = self.shared.lock() else {
-            return Vec::new();
-        };
-        guard
-            .history
-            .items
-            .iter()
-            .filter(|i| i.is_antigravity())
-            .cloned()
-            .collect()
+        self.cached_items.clone()
     }
 
-    fn layout_header(&mut self, width: f32) {
-        self.header_hits.clear();
-
-        // Fixed collapse/expand button in Band 1 (0px displacement between expanded & collapsed)
-        let toggle_r = RectF::new(width - 36.0, 25.0, width - 10.0, 49.0);
-        self.header_hits.push(HeaderBtnHit {
-            btn: HeaderBtn::Collapse,
-            rect: toggle_r,
-        });
-
-        if self.collapsed {
-            return;
+    fn shell_tone(&self, items: &[NotifItem]) -> ShellTone {
+        if self.view == ViewState::Peek {
+            if let Some(pk) = self.peek_item_key.as_deref() {
+                if let Some(item) = items.iter().find(|i| i.key == pk) {
+                    return if item.kind == NotifKind::Approval {
+                        ShellTone::Caution
+                    } else {
+                        ShellTone::Unread
+                    };
+                }
+            }
         }
+        let has_unread = items.iter().any(|i| !i.read);
+        if !has_unread {
+            return ShellTone::Standby;
+        }
+        if items.iter().any(|i| !i.read && i.kind == NotifKind::Approval) {
+            ShellTone::Caution
+        } else {
+            ShellTone::Unread
+        }
+    }
 
-        // Band 2 recessed toolbar buttons
-        let top = 64.0;
-        let btn_h = 24.0;
-        let mut x = 12.0;
+    fn rest_state(&self, items: &[NotifItem]) -> ViewState {
+        if items.iter().any(|i| !i.read) {
+            ViewState::Standby
+        } else {
+            ViewState::Silent
+        }
+    }
 
-        let auto_jump_r = RectF::new(x, top, x + 68.0, top + btn_h);
-        x = auto_jump_r.r + 6.0;
-        self.header_hits.push(HeaderBtnHit {
-            btn: HeaderBtn::AutoJump,
-            rect: auto_jump_r,
-        });
-
-        let pin_r = RectF::new(x, top, x + 30.0, top + btn_h);
-        x = pin_r.r + 6.0;
-        self.header_hits.push(HeaderBtnHit {
-            btn: HeaderBtn::Pin,
-            rect: pin_r,
-        });
-
-        let clear_r = RectF::new(x, top, x + 44.0, top + btn_h);
-        self.header_hits.push(HeaderBtnHit {
-            btn: HeaderBtn::Clear,
-            rect: clear_r,
-        });
+    fn target_dims(&self, view: ViewState, items: &[NotifItem]) -> (f32, f32) {
+        let d = dims_for_edge(self.config.dock_edge);
+        match view {
+            ViewState::Silent => (d.silent_w, d.silent_h),
+            ViewState::Standby => (d.standby_w, d.standby_h),
+            ViewState::Peek => (d.peek_w, self.measure_peek_height(items)),
+            ViewState::Expanded => (d.expanded_w, d.expanded_h),
+        }
     }
 
     fn make_layout(
@@ -1129,1229 +1870,3764 @@ impl AppState {
         Some((layout, metrics.height))
     }
 
-    fn paint(&mut self) {
-        self.ensure_render_target();
-        let (w_px, h_px) = self.client_px();
-        let width = self.px_to_dip(w_px as f32);
-        let height = self.px_to_dip(h_px as f32);
+    fn measure_peek_height(&self, items: &[NotifItem]) -> f32 {
+        let d = dims_for_edge(self.config.dock_edge);
+        let b_dip = border_dip(self.eff_dpi);
+        let (il, it, ir, ib) = inner_body_insets(self.config.dock_edge, b_dip);
+        let inner_w = (d.peek_w - il - ir).max(160.0);
+        // 5px rail + body padding (10+7) + peek-body-content padding (6+6)
+        let text_w = (inner_w - 5.0 - 17.0 - 12.0).max(100.0);
 
-        self.layout_header(width);
-        let items = self.visible_items();
-        let unread_count = items.iter().filter(|i| !i.read).count();
-        let has_unread_approval = items
-            .iter()
-            .any(|i| !i.read && i.kind == NotifKind::Approval);
-        let has_unread_any = unread_count > 0;
+        let item = self
+            .peek_item_key
+            .as_deref()
+            .and_then(|k| items.iter().find(|i| i.key == k))
+            .or_else(|| items.iter().find(|i| !i.read))
+            .or_else(|| items.first());
 
-        let card_x = CARD_PAD_X;
-        let card_w = (width - CARD_PAD_X * 2.0).max(120.0);
-        let text_w = (card_w - 23.0).max(80.0);
-        let list_top = HEADER_H + if self.toast_text.is_some() { 22.0 } else { 0.0 };
-        let list_bottom = (height - FOOTER_H).max(list_top + 10.0);
-        let list_h = (list_bottom - list_top).max(10.0);
+        let Some(item) = item else {
+            return 112.0;
+        };
 
-        struct BuiltCard {
-            item: NotifItem,
-            top_y: f32,
-            height: f32,
-            title_layout: Option<IDWriteTextLayout>,
-            title_h: f32,
-            body_layout: Option<IDWriteTextLayout>,
-        }
-
-        let mut built_cards = Vec::with_capacity(items.len());
-        let mut y_cursor = LIST_PAD_TOP;
-        for item in &items {
-            let (title_layout, raw_title_h) = self
-                .make_layout(&item.title, &self.fmt_title, text_w, 36.0)
-                .map(|(l, h)| (Some(l), h))
-                .unwrap_or((None, 17.0));
-            let title_h = raw_title_h.clamp(16.0, 36.0);
-
-            let body_fmt = if item.kind == NotifKind::Approval {
-                &self.fmt_mono_body
-            } else {
-                &self.fmt_body
-            };
-            let (body_layout, raw_body_h) = if item.body.is_empty() {
-                (None, 0.0)
-            } else {
-                self.make_layout(&item.body, body_fmt, text_w, 48.0)
-                    .map(|(l, h)| (Some(l), h))
-                    .unwrap_or((None, 0.0))
-            };
-            let body_h = if body_layout.is_some() {
-                raw_body_h.clamp(15.0, 48.0)
-            } else {
-                0.0
-            };
-
-            let card_h =
-                (32.0 + title_h + if body_h > 0.0 { 4.0 + body_h } else { 0.0 } + 28.0)
-                    .clamp(88.0, 166.0);
-            built_cards.push(BuiltCard {
-                item: item.clone(),
-                top_y: y_cursor,
-                height: card_h,
-                title_layout,
-                title_h,
-                body_layout,
-            });
-            y_cursor += card_h + CARD_GAP;
-        }
-
-        let content_h = if built_cards.is_empty() {
+        let title_h = self
+            .make_layout(&item.title, &self.fmt_peek_title, text_w, 38.0)
+            .map(|(_, h)| h.clamp(17.0, 38.0))
+            .unwrap_or(18.0);
+        let body_h = if item.body.is_empty() {
             0.0
+        } else if item.kind == NotifKind::Approval {
+            self.make_layout(&item.body, &self.fmt_cmd_strip, text_w - 14.0, 32.0)
+                .map(|(_, h)| h.clamp(14.0, 32.0) + 6.0)
+                .unwrap_or(20.0)
         } else {
-            y_cursor - CARD_GAP + LIST_PAD_BOTTOM
+            self.make_layout(&item.body, &self.fmt_peek_body, text_w, 34.0)
+                .map(|(_, h)| h.clamp(15.0, 34.0))
+                .unwrap_or(16.0)
         };
-        self.max_scroll_y = (content_h - list_h).max(0.0);
-        self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
+        let body_content_h = 8.0 + title_h + if body_h > 0.0 { 4.0 + body_h } else { 0.0 };
+        let body_box_h = (body_content_h + 11.0).max(52.0);
+        let total = it + PEEK_META_H + body_box_h + PEEK_ACTIONS_H + PEEK_PROGRESS_H + ib;
+        total.clamp(96.0, 164.0).ceil()
+    }
 
-        let now_secs = Utc::now().timestamp();
-        let mut new_card_hits = Vec::with_capacity(built_cards.len());
-
-        let Some(rt) = self.render_target.clone() else {
-            return;
-        };
-
-        let hr = unsafe {
-            rt.BeginDraw();
-            // Canvas: #E9EBE7 light tactical paper
-            rt.Clear(Some(&color_hex(0xE9EBE7, 1.0)));
-
-            let brush: ID2D1SolidColorBrush =
-                match rt.CreateSolidColorBrush(&color_hex(0x171A1D, 1.0), None) {
-                    Ok(b) => b,
-                    Err(_) => {
-                        let _ = rt.EndDraw(None, None);
-                        return;
-                    }
-                };
-
-            let (sem_accent, sem_code_light, sem_dark_text, sem_kicker_text, sem_kicker_color, sem_paper_collapsed, sem_collapsed_zh) =
-                if has_unread_approval {
-                    (
-                        0xEAB308u32,
-                        0x8A6500u32,
-                        0xFFD802u32,
-                        "CAUTION",
-                        0xFFD802u32,
-                        0xFFFBEBu32,
-                        "待审批 · 待处理",
-                    )
-                } else if has_unread_any {
-                    (
-                        0x0098DCu32,
-                        0x0075A8u32,
-                        0x4AABEAu32,
-                        "UNREAD",
-                        0x4AABEAu32,
-                        0xF3F4EFu32,
-                        "新完成 · 未读通知",
-                    )
-                } else {
-                    (
-                        0x9CA3AFu32,
-                        0x6B7280u32,
-                        0xD1D5DBu32,
-                        "STANDBY",
-                        0x9CA3AFu32,
-                        0xF3F4EFu32,
-                        "待机中 · ALL READ",
-                    )
-                };
-
-            // Band 1: Status header (0..BAND1_H) — identical coordinates in expanded & collapsed states
-            let band1_bg = if self.collapsed {
-                sem_paper_collapsed
-            } else {
-                0xF3F4EF
-            };
-            brush.SetColor(&color_hex(band1_bg, 1.0));
-            rt.FillRectangle(
-                &D2D_RECT_F {
-                    left: 0.0,
-                    top: 0.0,
-                    right: width,
-                    bottom: BAND1_H,
-                },
-                &brush,
-            );
-
-            // Detail A: 4px semantic signal bar strictly inside Band 1 (stops cleanly at divider, does not enter Band 2)
-            brush.SetColor(&color_hex(sem_accent, 1.0));
-            rt.FillRectangle(
-                &D2D_RECT_F {
-                    left: 0.0,
-                    top: 0.0,
-                    right: 4.0,
-                    bottom: BAND1_H,
-                },
-                &brush,
-            );
-
-            // Right slanted graphite counter bay (#242A31)
-            let bay_top_x = (width - 90.0).max(120.0);
-            let bay_bot_x = (width - 100.0).max(110.0);
-            brush.SetColor(&color_hex(0x242A31, 1.0));
-            fill_polygon(
-                &self.d2d_factory,
-                &rt,
-                &brush,
-                &[
-                    D2D_POINT_2F { x: bay_top_x, y: 0.0 },
-                    D2D_POINT_2F { x: width, y: 0.0 },
-                    D2D_POINT_2F { x: width, y: BAND1_H },
-                    D2D_POINT_2F { x: bay_bot_x, y: BAND1_H },
-                ],
-            );
-
-            // Subtle 1.5px semantic accent bevel along the slanted left edge
-            brush.SetColor(&color_hex(sem_accent, 0.50));
-            fill_polygon(
-                &self.d2d_factory,
-                &rt,
-                &brush,
-                &[
-                    D2D_POINT_2F { x: bay_top_x, y: 0.0 },
-                    D2D_POINT_2F { x: bay_top_x + 1.5, y: 0.0 },
-                    D2D_POINT_2F { x: bay_bot_x + 1.5, y: BAND1_H },
-                    D2D_POINT_2F { x: bay_bot_x, y: BAND1_H },
-                ],
-            );
-
-            // Counter number & monospace status kicker inside graphite bay
-            let bay_count_str = format!("{:02}", unread_count.min(99));
-            let bay_count_w: Vec<u16> = bay_count_str.encode_utf16().collect();
-            brush.SetColor(&color_hex(sem_dark_text, 1.0));
-            rt.DrawText(
-                &bay_count_w,
-                &self.fmt_bay_count,
-                &D2D_RECT_F {
-                    left: bay_top_x,
-                    top: 10.0,
-                    right: (width - 40.0).max(bay_top_x + 10.0),
-                    bottom: 34.0,
-                },
-                &brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
-            let bay_kicker_w: Vec<u16> = sem_kicker_text.encode_utf16().collect();
-            brush.SetColor(&color_hex(sem_kicker_color, 1.0));
-            rt.DrawText(
-                &bay_kicker_w,
-                &self.fmt_bay_kicker,
-                &D2D_RECT_F {
-                    left: bay_top_x,
-                    top: 35.0,
-                    right: (width - 40.0).max(bay_top_x + 10.0),
-                    bottom: 49.0,
-                },
-                &brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
-
-            // Top-right 24x24 '/' yellow/black hazard corner (fixed)
-            draw_hazard_corner(&self.d2d_factory, &rt, &brush, width, 24.0);
-
-            // Row 1 left: 6x6 status dot + PRTS // NOTIF
-            brush.SetColor(&color_hex(sem_accent, 1.0));
-            rt.FillRectangle(
-                &D2D_RECT_F {
-                    left: 14.0,
-                    top: 14.5,
-                    right: 20.0,
-                    bottom: 20.5,
-                },
-                &brush,
-            );
-            let kicker_w: Vec<u16> = "PRTS // NOTIF".encode_utf16().collect();
-            brush.SetColor(&color_hex(
-                if self.collapsed {
-                    sem_code_light
-                } else {
-                    0x5B636B
-                },
-                1.0,
-            ));
-            rt.DrawText(
-                &kicker_w,
-                &self.fmt_mono_kicker,
-                &D2D_RECT_F {
-                    left: 25.0,
-                    top: 11.0,
-                    right: (bay_bot_x - 4.0).max(40.0),
-                    bottom: 24.0,
-                },
-                &brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
-
-            // Row 2 left: expanded title vs collapsed status text
-            if self.collapsed {
-                let st_w: Vec<u16> = sem_collapsed_zh.encode_utf16().collect();
-                brush.SetColor(&color_hex(0x171A1D, 1.0));
-                rt.DrawText(
-                    &st_w,
-                    &self.fmt_collapsed_status,
-                    &D2D_RECT_F {
-                        left: 14.0,
-                        top: 28.0,
-                        right: (bay_bot_x - 4.0).max(40.0),
-                        bottom: 49.0,
-                    },
-                    &brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-            } else {
-                let title_w: Vec<u16> = "反重力通知".encode_utf16().collect();
-                brush.SetColor(&color_hex(0x171A1D, 1.0));
-                rt.DrawText(
-                    &title_w,
-                    &self.fmt_header_title,
-                    &D2D_RECT_F {
-                        left: 14.0,
-                        top: 25.0,
-                        right: (bay_bot_x - 4.0).max(40.0),
-                        bottom: 48.0,
-                    },
-                    &brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-                brush.SetColor(&color_hex(0x0098DC, 1.0));
-                rt.FillRectangle(
-                    &D2D_RECT_F {
-                        left: 14.0,
-                        top: 49.5,
-                        right: 50.0,
-                        bottom: 52.0,
-                    },
-                    &brush,
-                );
-            }
-
-            // Fixed Collapse/Expand button in Band 1 (width-36..width-10, 25..49)
-            if let Some(toggle_hit) = self
-                .header_hits
-                .iter()
-                .find(|h| h.btn == HeaderBtn::Collapse)
-            {
-                let hovered =
-                    self.hover_inside && toggle_hit.rect.contains(self.hover_x, self.hover_y);
-                let (bg, border, fg) = if hovered {
-                    (0x00587Eu32, 0x0098DCu32, 0xFFFFFFu32)
-                } else {
-                    (0x2F363Eu32, 0x4B5563u32, 0xF3F4EFu32)
-                };
-                if let Some(fill_geo) =
-                    create_chamfer_rect_inset(&self.d2d_factory, &toggle_hit.rect, 5.0, 0.0)
-                {
-                    brush.SetColor(&color_hex(bg, 1.0));
-                    rt.FillGeometry(&fill_geo, &brush, None);
-                }
-                if let Some(stroke_geo) =
-                    create_chamfer_rect_inset(&self.d2d_factory, &toggle_hit.rect, 5.0, 0.5)
-                {
-                    brush.SetColor(&color_hex(border, 1.0));
-                    rt.DrawGeometry(&stroke_geo, &brush, 1.0, None);
-                }
-                let cx = (toggle_hit.rect.l + toggle_hit.rect.r) * 0.5;
-                let cy = (toggle_hit.rect.t + toggle_hit.rect.b) * 0.5;
-                brush.SetColor(&color_hex(fg, 1.0));
-                if self.collapsed {
-                    // Crisp diagonal expand arrows (⤢)
-                    rt.DrawLine(
-                        D2D_POINT_2F { x: cx + 1.2, y: cy - 1.2 },
-                        D2D_POINT_2F { x: cx + 4.5, y: cy - 4.5 },
-                        &brush,
-                        1.4,
-                        None,
-                    );
-                    rt.DrawLine(
-                        D2D_POINT_2F { x: cx + 1.8, y: cy - 4.5 },
-                        D2D_POINT_2F { x: cx + 4.5, y: cy - 4.5 },
-                        &brush,
-                        1.4,
-                        None,
-                    );
-                    rt.DrawLine(
-                        D2D_POINT_2F { x: cx + 4.5, y: cy - 4.5 },
-                        D2D_POINT_2F { x: cx + 4.5, y: cy - 1.8 },
-                        &brush,
-                        1.4,
-                        None,
-                    );
-                    rt.DrawLine(
-                        D2D_POINT_2F { x: cx - 1.2, y: cy + 1.2 },
-                        D2D_POINT_2F { x: cx - 4.5, y: cy + 4.5 },
-                        &brush,
-                        1.4,
-                        None,
-                    );
-                    rt.DrawLine(
-                        D2D_POINT_2F { x: cx - 4.5, y: cy + 1.8 },
-                        D2D_POINT_2F { x: cx - 4.5, y: cy + 4.5 },
-                        &brush,
-                        1.4,
-                        None,
-                    );
-                    rt.DrawLine(
-                        D2D_POINT_2F { x: cx - 4.5, y: cy + 4.5 },
-                        D2D_POINT_2F { x: cx - 1.8, y: cy + 4.5 },
-                        &brush,
-                        1.4,
-                        None,
-                    );
-                } else {
-                    // Crisp horizontal minimize dash (—)
-                    rt.FillRectangle(
-                        &D2D_RECT_F {
-                            left: cx - 4.0,
-                            top: cy - 0.8,
-                            right: cx + 4.0,
-                            bottom: cy + 0.8,
-                        },
-                        &brush,
-                    );
-                }
-            }
-
-            if self.collapsed {
-                // Collapsed bottom semantic accent edge (matches the 4px top-left bar)
-                brush.SetColor(&color_hex(sem_accent, 1.0));
-                rt.FillRectangle(
-                    &D2D_RECT_F {
-                        left: 0.0,
-                        top: height - FOOTER_BAR_H,
-                        right: width,
-                        bottom: height,
-                    },
-                    &brush,
-                );
-                // Crisp 1-physical-pixel segmented outer frame (does not overwrite accent bars or hazard corner)
-                draw_window_frame(&rt, &brush, width, height, bay_top_x, self.eff_dpi, true);
-                self.card_hits.clear();
-                let res = rt.EndDraw(None, None);
-                if res.is_err() {
-                    self.render_target = None;
-                    self.request_repaint();
-                }
-                return;
-            }
-
-            // Band 1 bottom divider
-            brush.SetColor(&color_hex(0xC5CAC5, 1.0));
-            rt.FillRectangle(
-                &D2D_RECT_F {
-                    left: 0.0,
-                    top: BAND1_H - 1.0,
-                    right: width,
-                    bottom: BAND1_H,
-                },
-                &brush,
-            );
-
-            // Subtle 24px technical grid across canvas
-            brush.SetColor(&color_hex(0x171A1D, 0.032));
-            let mut gx = 24.0;
-            while gx < width {
-                rt.FillRectangle(
-                    &D2D_RECT_F {
-                        left: gx,
-                        top: HEADER_H,
-                        right: gx + 1.0,
-                        bottom: height - FOOTER_H,
-                    },
-                    &brush,
-                );
-                gx += 24.0;
-            }
-            let mut gy = HEADER_H + 24.0;
-            while gy < height - FOOTER_H {
-                rt.FillRectangle(
-                    &D2D_RECT_F {
-                        left: 0.0,
-                        top: gy,
-                        right: width,
-                        bottom: gy + 1.0,
-                    },
-                    &brush,
-                );
-                gy += 24.0;
-            }
-
-            // Band 2: Clean recessed toolbar strip (BAND1_H..HEADER_H), NO left semantic bar
-            brush.SetColor(&color_hex(0xE4E7E1, 1.0));
-            rt.FillRectangle(
-                &D2D_RECT_F {
-                    left: 0.0,
-                    top: BAND1_H,
-                    right: width,
-                    bottom: HEADER_H,
-                },
-                &brush,
-            );
-            brush.SetColor(&color_hex(0xC5CAC5, 1.0));
-            rt.FillRectangle(
-                &D2D_RECT_F {
-                    left: 0.0,
-                    top: HEADER_H - 1.0,
-                    right: width,
-                    bottom: HEADER_H,
-                },
-                &brush,
-            );
-
-            // Band 2: Sharp chamfered toolbar buttons (AutoJump, Pin, Clear)
-            for hit in &self.header_hits {
-                if hit.btn == HeaderBtn::Collapse {
-                    continue;
-                }
-                let hovered = self.hover_inside && hit.rect.contains(self.hover_x, self.hover_y);
-                let active = match hit.btn {
-                    HeaderBtn::Pin => self.config.topmost,
-                    HeaderBtn::AutoJump => self.config.auto_jump_conversation,
-                    _ => false,
-                };
-                let (bg, border, fg, bar_color, label) = match hit.btn {
-                    HeaderBtn::AutoJump => (
-                        if active {
-                            if hovered {
-                                0xD5ECFA
-                            } else {
-                                0xE6F4FC
-                            }
-                        } else if hovered {
-                            0xD8DCD6
-                        } else {
-                            0xE9ECE6
-                        },
-                        if active { 0x55B9E8 } else { 0xAEB4AF },
-                        if active { 0x006896 } else { 0x374151 },
-                        if active { Some(0x0098DC) } else { None },
-                        "自动跳转",
-                    ),
-                    HeaderBtn::Pin => (
-                        if active {
-                            if hovered {
-                                0xF9ECB3
-                            } else {
-                                0xFDF6D3
-                            }
-                        } else if hovered {
-                            0xD8DCD6
-                        } else {
-                            0xE9ECE6
-                        },
-                        if active { 0xD9B650 } else { 0xAEB4AF },
-                        if active { 0x7A6200 } else { 0x374151 },
-                        if active { Some(0xEAB308) } else { None },
-                        "顶",
-                    ),
-                    HeaderBtn::Clear => (
-                        if hovered { 0xFEE2E2 } else { 0xE9ECE6 },
-                        if hovered { 0xDC2626 } else { 0xAEB4AF },
-                        if hovered { 0xB91C1C } else { 0x374151 },
-                        None,
-                        "清空",
-                    ),
-                    HeaderBtn::Collapse => unreachable!(),
-                };
-
-                if let Some(fill_geo) = create_chamfer_rect_inset(&self.d2d_factory, &hit.rect, 5.0, 0.0) {
-                    brush.SetColor(&color_hex(bg, 1.0));
-                    rt.FillGeometry(&fill_geo, &brush, None);
-                }
-                if let Some(stroke_geo) = create_chamfer_rect_inset(&self.d2d_factory, &hit.rect, 5.0, 0.5) {
-                    brush.SetColor(&color_hex(border, 1.0));
-                    rt.DrawGeometry(&stroke_geo, &brush, 1.0, None);
-                }
-                if let Some(bc) = bar_color {
-                    brush.SetColor(&color_hex(bc, 1.0));
-                    rt.FillRectangle(
-                        &D2D_RECT_F {
-                            left: hit.rect.l,
-                            top: hit.rect.t,
-                            right: hit.rect.l + 3.0,
-                            bottom: hit.rect.b,
-                        },
-                        &brush,
-                    );
-                }
-                let lbl_left = if bar_color.is_some() {
-                    hit.rect.l + 3.0
-                } else {
-                    hit.rect.l
-                };
-                let lbl_w: Vec<u16> = label.encode_utf16().collect();
-                brush.SetColor(&color_hex(fg, 1.0));
-                rt.DrawText(
-                    &lbl_w,
-                    &self.fmt_btn,
-                    &D2D_RECT_F {
-                        left: lbl_left,
-                        top: hit.rect.t,
-                        right: hit.rect.r,
-                        bottom: hit.rect.b,
-                    },
-                    &brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-            }
-
-            // Optional copy toast bar
-            if let Some(toast) = &self.toast_text {
-                brush.SetColor(&color_hex(0xE6F4EA, 1.0));
-                rt.FillRectangle(
-                    &D2D_RECT_F {
-                        left: 0.0,
-                        top: HEADER_H,
-                        right: width,
-                        bottom: HEADER_H + 22.0,
-                    },
-                    &brush,
-                );
-                brush.SetColor(&color_hex(0xB7DFC0, 1.0));
-                rt.FillRectangle(
-                    &D2D_RECT_F {
-                        left: 0.0,
-                        top: HEADER_H + 21.0,
-                        right: width,
-                        bottom: HEADER_H + 22.0,
-                    },
-                    &brush,
-                );
-                let tw: Vec<u16> = toast.encode_utf16().collect();
-                brush.SetColor(&color_hex(0x15803D, 1.0));
-                rt.DrawText(
-                    &tw,
-                    &self.fmt_btn,
-                    &D2D_RECT_F {
-                        left: 8.0,
-                        top: HEADER_H,
-                        right: width - 8.0,
-                        bottom: HEADER_H + 22.0,
-                    },
-                    &brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-            }
-
-            // Scrollable card list clip region
-            let clip_rect = D2D_RECT_F {
-                left: 1.0,
-                top: list_top,
-                right: width - 1.0,
-                bottom: list_bottom,
-            };
-            rt.PushAxisAlignedClip(&clip_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-
-            if built_cards.is_empty() {
-                let cy = list_top + list_h * 0.42;
-                let e1: Vec<u16> = "暂无未处理通知".encode_utf16().collect();
-                let e2: Vec<u16> = "新通知到达时会自动停留在副屏".encode_utf16().collect();
-                brush.SetColor(&color_hex(0x4B5563, 1.0));
-                rt.DrawText(
-                    &e1,
-                    &self.fmt_empty_title,
-                    &D2D_RECT_F {
-                        left: 16.0,
-                        top: cy - 18.0,
-                        right: width - 16.0,
-                        bottom: cy + 8.0,
-                    },
-                    &brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-                brush.SetColor(&color_hex(0x7D8794, 1.0));
-                rt.DrawText(
-                    &e2,
-                    &self.fmt_empty_sub,
-                    &D2D_RECT_F {
-                        left: 16.0,
-                        top: cy + 12.0,
-                        right: width - 16.0,
-                        bottom: cy + 36.0,
-                    },
-                    &brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-            } else {
-                for card in &built_cards {
-                    let top = list_top + card.top_y - self.scroll_y;
-                    let bottom = top + card.height;
-                    if bottom < list_top || top > list_bottom {
-                        continue;
-                    }
-                    let rect = RectF::new(card_x, top, card_x + card_w, bottom);
-                    let dismiss_rect =
-                        RectF::new(rect.r - 23.0, rect.t + 5.0, rect.r - 7.0, rect.t + 22.0);
-                    let toggle_read_rect =
-                        RectF::new(rect.r - 70.0, rect.b - 19.5, rect.r - 8.0, rect.b - 3.5);
-                    let card_hover = self.hover_inside && rect.contains(self.hover_x, self.hover_y);
-                    let dismiss_hover =
-                        self.hover_inside && dismiss_rect.contains(self.hover_x, self.hover_y);
-
-                    let (bg, border, accent, code_color, title_color, body_color, div_alpha, code_text) =
-                        if card.item.read {
-                            let label = match card.item.kind {
-                                NotifKind::Approval => "READ // 待审批".to_string(),
-                                NotifKind::Finished => "READ // 已完成".to_string(),
-                                NotifKind::Other => format!("READ // {}", card.item.badge),
-                            };
-                            (
-                                if card_hover { 0xE4E7E1 } else { 0xECEEE9 },
-                                0xD2D6D0,
-                                0xAEB4AF,
-                                0x8C959F,
-                                0x6E7781,
-                                0x8C959F,
-                                0.09,
-                                label,
-                            )
-                        } else {
-                            match card.item.kind {
-                                NotifKind::Approval => (
-                                    if card_hover { 0xFEF3C7 } else { 0xFFFBEB },
-                                    0xD9B650,
-                                    0xEAB308,
-                                    0x8A6500,
-                                    0x171A1D,
-                                    0x374151,
-                                    0.14,
-                                    "CAUTION // 待审批".to_string(),
-                                ),
-                                NotifKind::Finished => (
-                                    if card_hover { 0xF0F7FC } else { 0xFFFFFF },
-                                    0xC0C6C0,
-                                    0x0098DC,
-                                    0x0075A8,
-                                    0x171A1D,
-                                    0x525B65,
-                                    0.14,
-                                    "RI // 已完成".to_string(),
-                                ),
-                                NotifKind::Other => (
-                                    if card_hover { 0xF1F3F0 } else { 0xFFFFFF },
-                                    0xC0C6C0,
-                                    0x64748B,
-                                    0x475569,
-                                    0x171A1D,
-                                    0x525B65,
-                                    0.14,
-                                    format!("{} // INFO", card.item.badge),
-                                ),
-                            }
-                        };
-
-                    // Subtle 1px drop shadow directly under card
-                    brush.SetColor(&color_hex(0x171A1D, 0.08));
-                    rt.FillRectangle(
-                        &D2D_RECT_F {
-                            left: rect.l + 1.0,
-                            top: rect.b,
-                            right: rect.r,
-                            bottom: rect.b + 1.0,
-                        },
-                        &brush,
-                    );
-
-                    // Card chamfered background + pixel-crisp 0.5-inset border
-                    if let Some(fill_geo) = create_chamfer_rect_inset(&self.d2d_factory, &rect, 12.0, 0.0) {
-                        brush.SetColor(&color_hex(bg, 1.0));
-                        rt.FillGeometry(&fill_geo, &brush, None);
-                    }
-                    if let Some(stroke_geo) = create_chamfer_rect_inset(&self.d2d_factory, &rect, 12.0, 0.5) {
-                        brush.SetColor(&color_hex(border, 1.0));
-                        rt.DrawGeometry(&stroke_geo, &brush, 1.0, None);
-                    }
-
-                    // 5px solid left signal bar
-                    brush.SetColor(&color_hex(accent, 1.0));
-                    rt.FillRectangle(
-                        &D2D_RECT_F {
-                            left: rect.l,
-                            top: rect.t,
-                            right: rect.l + 5.0,
-                            bottom: rect.b,
-                        },
-                        &brush,
-                    );
-
-                    // Top row: pure 3-part layout (monospace code + relative timestamp + close '×')
-                    let time_right = dismiss_rect.l - 3.0;
-                    let time_left = (rect.r - 82.0).max(rect.l + 94.0);
-                    let code_right = (rect.r - 78.0).max(rect.l + 60.0);
-
-                    let code_w: Vec<u16> = code_text.encode_utf16().collect();
-                    brush.SetColor(&color_hex(code_color, 1.0));
-                    rt.DrawText(
-                        &code_w,
-                        &self.fmt_mono_code,
-                        &D2D_RECT_F {
-                            left: rect.l + 12.0,
-                            top: rect.t + 7.0,
-                            right: code_right,
-                            bottom: rect.t + 23.0,
-                        },
-                        &brush,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-
-                    let rel = format_relative_time(card.item.arrival_unix_secs, now_secs);
-                    let rel_w: Vec<u16> = rel.encode_utf16().collect();
-                    brush.SetColor(&color_hex(
-                        if card.item.read { 0x8C959F } else { 0x5F6873 },
-                        1.0,
-                    ));
-                    rt.DrawText(
-                        &rel_w,
-                        &self.fmt_time,
-                        &D2D_RECT_F {
-                            left: time_left,
-                            top: rect.t + 7.0,
-                            right: time_right,
-                            bottom: rect.t + 23.0,
-                        },
-                        &brush,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-
-                    if dismiss_hover {
-                        brush.SetColor(&color_hex(0xFEE2E2, 1.0));
-                        rt.FillRectangle(&dismiss_rect.to_d2d(), &brush);
-                    }
-                    let x_w: Vec<u16> = "×".encode_utf16().collect();
-                    brush.SetColor(&color_hex(
-                        if dismiss_hover { 0xB91C1C } else { 0x6B7280 },
-                        1.0,
-                    ));
-                    rt.DrawText(
-                        &x_w,
-                        &self.fmt_close,
-                        &dismiss_rect.to_d2d(),
-                        &brush,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-
-                    // Hairline divider
-                    brush.SetColor(&color_hex(0x171A1D, div_alpha));
-                    rt.FillRectangle(
-                        &D2D_RECT_F {
-                            left: rect.l + 12.0,
-                            top: rect.t + 27.0,
-                            right: rect.r - 9.0,
-                            bottom: rect.t + 28.0,
-                        },
-                        &brush,
-                    );
-
-                    // Title
-                    let title_y = rect.t + 32.0;
-                    if let Some(tl) = &card.title_layout {
-                        brush.SetColor(&color_hex(title_color, 1.0));
-                        rt.DrawTextLayout(
-                            D2D_POINT_2F {
-                                x: rect.l + 12.0,
-                                y: title_y,
-                            },
-                            tl,
-                            &brush,
-                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        );
-                    }
-
-                    // Body
-                    if let Some(bl) = &card.body_layout {
-                        brush.SetColor(&color_hex(body_color, 1.0));
-                        rt.DrawTextLayout(
-                            D2D_POINT_2F {
-                                x: rect.l + 12.0,
-                                y: title_y + card.title_h + 4.0,
-                            },
-                            bl,
-                            &brush,
-                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        );
-                    }
-
-                    // PRTS archive footer: hairline + micro ruler ticks + LOG + frameless [ ✓ 已读 ] / [ ↺ 未读 ]
-                    brush.SetColor(&color_hex(
-                        0x171A1D,
-                        if card.item.read { 0.06 } else { 0.08 },
-                    ));
-                    rt.FillRectangle(
-                        &D2D_RECT_F {
-                            left: rect.l + 12.0,
-                            top: rect.b - 22.0,
-                            right: rect.r - 9.0,
-                            bottom: rect.b - 21.0,
-                        },
-                        &brush,
-                    );
-
-                    brush.SetColor(&color_hex(0x4B5563, 0.38));
-                    let tick_base_y = rect.b - 9.0;
-                    for &(tx, th) in &[(12.0f32, 5.0f32), (16.0, 3.0), (20.0, 3.0), (24.0, 5.0)] {
-                        rt.FillRectangle(
-                            &D2D_RECT_F {
-                                left: rect.l + tx,
-                                top: tick_base_y - th,
-                                right: rect.l + tx + 1.0,
-                                bottom: tick_base_y,
-                            },
-                            &brush,
-                        );
-                    }
-
-                    let log_w: Vec<u16> = "LOG".encode_utf16().collect();
-                    brush.SetColor(&color_hex(0x9CA3AF, 1.0));
-                    rt.DrawText(
-                        &log_w,
-                        &self.fmt_card_log,
-                        &D2D_RECT_F {
-                            left: rect.l + 30.0,
-                            top: rect.b - 20.0,
-                            right: rect.l + 72.0,
-                            bottom: rect.b - 3.0,
-                        },
-                        &brush,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-
-                    let toggle_hover =
-                        self.hover_inside && toggle_read_rect.contains(self.hover_x, self.hover_y);
-                    if toggle_hover {
-                        brush.SetColor(&color_hex(0x242A31, 1.0));
-                        rt.FillRectangle(&toggle_read_rect.to_d2d(), &brush);
-                    }
-                    let cmd_fg = if toggle_hover {
-                        if !card.item.read && card.item.kind == NotifKind::Approval {
-                            0xFFD802u32
-                        } else {
-                            0x4AABEAu32
-                        }
-                    } else if !card.item.read && card.item.kind == NotifKind::Approval {
-                        0x8F7A33u32
-                    } else {
-                        0x7D8794u32
-                    };
-                    brush.SetColor(&color_hex(cmd_fg, 1.0));
-                    let open_b: Vec<u16> = "[".encode_utf16().collect();
-                    rt.DrawText(
-                        &open_b,
-                        &self.fmt_card_bracket,
-                        &D2D_RECT_F {
-                            left: toggle_read_rect.l + 2.0,
-                            top: toggle_read_rect.t,
-                            right: toggle_read_rect.l + 10.0,
-                            bottom: toggle_read_rect.b,
-                        },
-                        &brush,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-
-                    let ix = toggle_read_rect.l + 15.0;
-                    let iy = (toggle_read_rect.t + toggle_read_rect.b) * 0.5;
-                    if card.item.read {
-                        // Crisp minimalist undo arrow (↺)
-                        rt.DrawLine(
-                            D2D_POINT_2F { x: ix - 1.2, y: iy - 3.0 },
-                            D2D_POINT_2F { x: ix - 3.3, y: iy - 0.9 },
-                            &brush,
-                            1.15,
-                            None,
-                        );
-                        rt.DrawLine(
-                            D2D_POINT_2F { x: ix - 3.3, y: iy - 0.9 },
-                            D2D_POINT_2F { x: ix - 1.2, y: iy + 1.2 },
-                            &brush,
-                            1.15,
-                            None,
-                        );
-                        rt.DrawLine(
-                            D2D_POINT_2F { x: ix - 3.0, y: iy - 0.9 },
-                            D2D_POINT_2F { x: ix + 2.3, y: iy - 0.9 },
-                            &brush,
-                            1.15,
-                            None,
-                        );
-                        rt.DrawLine(
-                            D2D_POINT_2F { x: ix + 2.3, y: iy - 0.9 },
-                            D2D_POINT_2F { x: ix + 2.3, y: iy + 2.4 },
-                            &brush,
-                            1.15,
-                            None,
-                        );
-                        rt.DrawLine(
-                            D2D_POINT_2F { x: ix + 2.3, y: iy + 2.4 },
-                            D2D_POINT_2F { x: ix - 0.8, y: iy + 2.4 },
-                            &brush,
-                            1.15,
-                            None,
-                        );
-                    } else {
-                        // Crisp minimalist check mark (✓)
-                        rt.DrawLine(
-                            D2D_POINT_2F { x: ix - 3.2, y: iy + 0.1 },
-                            D2D_POINT_2F { x: ix - 0.9, y: iy + 2.5 },
-                            &brush,
-                            1.3,
-                            None,
-                        );
-                        rt.DrawLine(
-                            D2D_POINT_2F { x: ix - 0.9, y: iy + 2.5 },
-                            D2D_POINT_2F { x: ix + 3.2, y: iy - 2.3 },
-                            &brush,
-                            1.3,
-                            None,
-                        );
-                    }
-
-                    let cmd_label = if card.item.read { "未读" } else { "已读" };
-                    let cmd_w: Vec<u16> = cmd_label.encode_utf16().collect();
-                    rt.DrawText(
-                        &cmd_w,
-                        &self.fmt_unread,
-                        &D2D_RECT_F {
-                            left: toggle_read_rect.l + 21.0,
-                            top: toggle_read_rect.t,
-                            right: toggle_read_rect.r - 10.0,
-                            bottom: toggle_read_rect.b,
-                        },
-                        &brush,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-
-                    let close_b: Vec<u16> = "]".encode_utf16().collect();
-                    rt.DrawText(
-                        &close_b,
-                        &self.fmt_card_bracket,
-                        &D2D_RECT_F {
-                            left: toggle_read_rect.r - 10.0,
-                            top: toggle_read_rect.t,
-                            right: toggle_read_rect.r - 2.0,
-                            bottom: toggle_read_rect.b,
-                        },
-                        &brush,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-
-                    let copy_text = if card.item.body.is_empty() {
-                        card.item.title.clone()
-                    } else {
-                        format!("{}\n{}", card.item.title, card.item.body)
-                    };
-                    new_card_hits.push(CardHit {
-                        key: card.item.key.clone(),
-                        kind: card.item.kind,
-                        body: card.item.body.clone(),
-                        arrival_unix_secs: card.item.arrival_unix_secs,
-                        conversation_hint: card.item.conversation_hint.clone(),
-                        copy_text,
-                        rect,
-                        dismiss_rect,
-                        toggle_read_rect,
-                    });
-                }
-            }
-
-            // Thin scrollbar
-            if self.max_scroll_y > 1.0 {
-                let track_h = (list_h - 8.0).max(20.0);
-                let thumb_h = (track_h * (list_h / content_h)).clamp(24.0, track_h);
-                let ratio = self.scroll_y / self.max_scroll_y;
-                let thumb_top = list_top + 4.0 + ratio * (track_h - thumb_h);
-                brush.SetColor(&color_hex(0x171A1D, 0.28));
-                rt.FillRectangle(
-                    &D2D_RECT_F {
-                        left: width - 5.0,
-                        top: thumb_top,
-                        right: width - 2.0,
-                        bottom: thumb_top + thumb_h,
-                    },
-                    &brush,
-                );
-            }
-
-            rt.PopAxisAlignedClip();
-
-            // Footer bar
-            let footer_top = height - FOOTER_H;
-            brush.SetColor(&color_hex(0xE1E4DF, 1.0));
-            rt.FillRectangle(
-                &D2D_RECT_F {
-                    left: 0.0,
-                    top: footer_top,
-                    right: width,
-                    bottom: height - FOOTER_BAR_H,
-                },
-                &brush,
-            );
-            brush.SetColor(&color_hex(0xC5CAC5, 1.0));
-            rt.FillRectangle(
-                &D2D_RECT_F {
-                    left: 0.0,
-                    top: footer_top,
-                    right: width,
-                    bottom: footer_top + 1.0,
-                },
-                &brush,
-            );
-            // Ruler ticks
-            brush.SetColor(&color_hex(0x171A1D, 0.22));
-            let mut tx = 14.0;
-            while tx < width - 6.0 {
-                rt.FillRectangle(
-                    &D2D_RECT_F {
-                        left: tx,
-                        top: footer_top + 1.0,
-                        right: tx + 1.0,
-                        bottom: footer_top + 5.0,
-                    },
-                    &brush,
-                );
-                tx += 14.0;
-            }
-            let fl_w: Vec<u16> = "WPN // LIVE".encode_utf16().collect();
-            brush.SetColor(&color_hex(0x5B636B, 1.0));
-            rt.DrawText(
-                &fl_w,
-                &self.fmt_footer,
-                &D2D_RECT_F {
-                    left: 12.0,
-                    top: footer_top + 4.0,
-                    right: width * 0.6,
-                    bottom: height - FOOTER_BAR_H - 1.0,
-                },
-                &brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
-            let fr_w: Vec<u16> = "SYNC OK".encode_utf16().collect();
-            brush.SetColor(&color_hex(0x15803D, 1.0));
-            rt.DrawText(
-                &fr_w,
-                &self.fmt_footer_bold,
-                &D2D_RECT_F {
-                    left: width * 0.5,
-                    top: footer_top + 4.0,
-                    right: width - 12.0,
-                    bottom: height - FOOTER_BAR_H - 1.0,
-                },
-                &brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
-
-            // Bottom semantic accent edge (matches the 4px truncated top-left bar)
-            brush.SetColor(&color_hex(sem_accent, 1.0));
-            rt.FillRectangle(
-                &D2D_RECT_F {
-                    left: 0.0,
-                    top: height - FOOTER_BAR_H,
-                    right: width,
-                    bottom: height,
-                },
-                &brush,
-            );
-
-            // Crisp 1-physical-pixel segmented outer frame (does not overwrite accent bars or hazard corner)
-            draw_window_frame(&rt, &brush, width, height, bay_top_x, self.eff_dpi, false);
-
-            rt.EndDraw(None, None)
-        };
-
-        self.card_hits = new_card_hits;
-
-        if hr.is_err() {
-            self.render_target = None;
-            self.request_repaint();
+    fn sync_card_anims(&mut self, items: &[NotifItem]) {
+        let alive: HashSet<&str> = items.iter().map(|i| i.key.as_str()).collect();
+        self.card_anims.retain(|k, _| alive.contains(k.as_str()));
+        for item in items {
+            self.card_anims
+                .entry(item.key.clone())
+                .or_insert_with(|| CardAnimState::new(item.read));
         }
     }
 
-    fn handle_header_click(&mut self, btn: HeaderBtn) {
-        match btn {
-            HeaderBtn::AutoJump => {
-                self.config.auto_jump_conversation = !self.config.auto_jump_conversation;
-                save_config(&self.config);
-                self.request_repaint();
+    fn clear_pending_transitions(&mut self) {
+        self.pending_actions.clear();
+        self.busy_lock = false;
+        self.retreat_view = None;
+        self.retreat_start = None;
+        self.pending_reveal = None;
+        self.standby_wake_start = None;
+        self.standby_retract_start = None;
+        self.peek_body_retract_start = None;
+        self.peek_ribbon = None;
+        self.peek_locked_label = None;
+        self.list_is_jumping = false;
+        self.reticles = None;
+        self.count_anim = None;
+        for anim in self.card_anims.values_mut() {
+            anim.jump_target = false;
+            anim.jump_retract_start = None;
+        }
+    }
+
+    fn schedule_action(&mut self, delay_ms: f32, kind: PendingActionKind) {
+        let due = Instant::now() + Duration::from_secs_f32((delay_ms / 1000.0).max(0.0));
+        self.pending_actions.push(PendingAction { due, kind });
+    }
+
+    fn capture_click_in_target_stage(
+        &self,
+        cursor_screen: Option<POINT>,
+        target_w: f32,
+        target_h: f32,
+    ) -> (f32, f32) {
+        let Some(pt) = cursor_screen else {
+            return canonical_origin(self.config.dock_edge, target_w, target_h);
+        };
+        let scale = (self.eff_dpi / 96.0).max(1.0);
+        let (cx, cy) = match self.config.dock_edge {
+            DockEdge::Right | DockEdge::Top => (
+                target_w - (self.last_shell_rc.right - pt.x) as f32 / scale,
+                (pt.y - self.last_shell_rc.top) as f32 / scale,
+            ),
+            DockEdge::Left => (
+                (pt.x - self.last_shell_rc.left) as f32 / scale,
+                (pt.y - self.last_shell_rc.top) as f32 / scale,
+            ),
+            DockEdge::Bottom => (
+                target_w - (self.last_shell_rc.right - pt.x) as f32 / scale,
+                target_h - (self.last_shell_rc.bottom - pt.y) as f32 / scale,
+            ),
+        };
+        (cx.clamp(0.0, target_w), cy.clamp(0.0, target_h))
+    }
+
+    fn start_morph_to(&mut self, target_w: f32, target_h: f32, target_cut: f32, target_sh: f32, dur_ms: f32) {
+        let now = Instant::now();
+        let d = if self.reduced_motion { 1.0 } else { dur_ms.max(1.0) };
+        let cur_w = self.shell_w_anim.value(now);
+        let cur_h = self.shell_h_anim.value(now);
+        let cur_cut = self.cut_anim.value(now);
+        let cur_sh = self.sh_off_anim.value(now);
+        self.shell_w_anim = FloatAnim::new(cur_w, target_w, now, 0.0, d, EASE_OP);
+        self.shell_h_anim = FloatAnim::new(cur_h, target_h, now, 0.0, d, EASE_OP);
+        self.cut_anim = FloatAnim::new(cur_cut, target_cut, now, 0.0, d, EASE_OP);
+        self.sh_off_anim = FloatAnim::new(cur_sh, target_sh, now, 0.0, d, EASE_OP);
+        if self.reduced_motion {
+            self.shell_w_cur = target_w;
+            self.shell_h_cur = target_h;
+        }
+    }
+
+    fn play_expand_fx(&mut self, target_view: ViewState, origin: Option<(f32, f32)>, items: &[NotifItem]) {
+        if self.reduced_motion {
+            return;
+        }
+        let now = Instant::now();
+        let (tw, th) = self.target_dims(target_view, items);
+        let b_dip = border_dip(self.eff_dpi);
+        let (il, it, ir, ib) = inner_body_insets(self.config.dock_edge, b_dip);
+        let stage_w = (tw - il - ir).max(1.0);
+        let stage_h = (th - it - ib).max(1.0);
+        let tone = self.shell_tone(items);
+        self.shutter = Some(compute_shutter_sweep(
+            self.config.dock_edge,
+            self.fx_side,
+            stage_w,
+            stage_h,
+            origin,
+            false,
+            target_view == ViewState::Peek,
+            tone,
+            now,
+        ));
+        self.signal_wipe_start = Some(now);
+        self.reticles = Some(ReticleAnim {
+            start: now,
+            is_jump_lock: false,
+        });
+        self.wake_start = Some(now);
+
+        if target_view == ViewState::Expanded {
+            let target_unread = items.iter().filter(|i| !i.read).count();
+            self.count_anim = Some(FloatAnim::new(
+                0.0,
+                target_unread as f32,
+                now,
+                200.0,
+                300.0,
+                EASE_OP,
+            ));
+            for (idx, item) in items.iter().enumerate() {
+                let anim = self
+                    .card_anims
+                    .entry(item.key.clone())
+                    .or_insert_with(|| CardAnimState::new(item.read));
+                anim.stagger_start = Some(now);
+                anim.stagger_delay_ms = 150.0 + (idx.min(5) as f32) * 55.0;
+                anim.slot_reveal_start = None;
             }
-            HeaderBtn::Pin => {
-                self.config.topmost = !self.config.topmost;
-                save_config(&self.config);
-                self.apply_topmost();
-                self.request_repaint();
+        }
+    }
+
+    fn play_close_blade(&mut self, source_view: ViewState, items: &[NotifItem]) {
+        if self.reduced_motion {
+            return;
+        }
+        let now = Instant::now();
+        let (tw, th) = self.target_dims(source_view, items);
+        let b_dip = border_dip(self.eff_dpi);
+        let (il, it, ir, ib) = inner_body_insets(self.config.dock_edge, b_dip);
+        let stage_w = (tw - il - ir).max(1.0);
+        let stage_h = (th - it - ib).max(1.0);
+        let tone = self.shell_tone(items);
+        self.shutter = Some(compute_shutter_sweep(
+            self.config.dock_edge,
+            self.fx_side,
+            stage_w,
+            stage_h,
+            self.last_expand_origin,
+            true,
+            source_view == ViewState::Peek,
+            tone,
+            now,
+        ));
+    }
+
+    fn transition_to(
+        &mut self,
+        next_view: ViewState,
+        no_morph: bool,
+        play_fx: bool,
+        cursor_screen: Option<POINT>,
+    ) {
+        self.clear_pending_transitions();
+        self.dwell_start = None;
+        self.silent_grace_until = None;
+        let items = self.visible_items();
+        self.sync_card_anims(&items);
+
+        let prev = self.view;
+        let is_waking = prev == ViewState::Silent && next_view == ViewState::Standby;
+        let is_collapsing = (prev == ViewState::Expanded && next_view != ViewState::Expanded)
+            || (prev == ViewState::Peek
+                && matches!(next_view, ViewState::Standby | ViewState::Silent))
+            || (prev == ViewState::Standby && next_view == ViewState::Silent);
+
+        let mut actual_next = next_view;
+        if actual_next == ViewState::Peek {
+            let valid = self
+                .peek_item_key
+                .as_deref()
+                .map(|k| items.iter().any(|i| i.key == k))
+                .unwrap_or(false);
+            if !valid {
+                self.peek_item_key = items
+                    .iter()
+                    .find(|i| !i.read)
+                    .or_else(|| items.first())
+                    .map(|i| i.key.clone());
             }
-            HeaderBtn::Clear => {
+            if self.peek_item_key.is_none() {
+                actual_next = ViewState::Silent;
+            } else {
+                self.peek_remaining_ms = PEEK_DURATION_MS;
+                self.peek_hover_hold = self.pointer_inside_shell;
+            }
+        }
+
+        let (tw, th) = self.target_dims(actual_next, &items);
+        let origin = if matches!(actual_next, ViewState::Expanded | ViewState::Peek) {
+            let b_dip = border_dip(self.eff_dpi);
+            let (il, it, ir, ib) = inner_body_insets(self.config.dock_edge, b_dip);
+            let pt = self.capture_click_in_target_stage(
+                cursor_screen,
+                (tw - il - ir).max(1.0),
+                (th - it - ib).max(1.0),
+            );
+            self.last_expand_origin = Some(pt);
+            Some(pt)
+        } else {
+            None
+        };
+
+        self.view = actual_next;
+        let cut = outer_chamfer_for_state(actual_next);
+        let sh = shadow_offset_for_state(actual_next);
+
+        if no_morph || self.reduced_motion {
+            let now = Instant::now();
+            self.shell_w_anim = FloatAnim::new(tw, tw, now, 0.0, 1.0, EASE_OP);
+            self.shell_h_anim = FloatAnim::new(th, th, now, 0.0, 1.0, EASE_OP);
+            self.cut_anim = FloatAnim::new(cut, cut, now, 0.0, 1.0, EASE_OP);
+            self.sh_off_anim = FloatAnim::new(sh, sh, now, 0.0, 1.0, EASE_OP);
+            self.shell_w_cur = tw;
+            self.shell_h_cur = th;
+        } else {
+            let dur = if is_waking {
+                250.0
+            } else if is_collapsing {
+                230.0
+            } else {
+                360.0
+            };
+            self.start_morph_to(tw, th, cut, sh, dur);
+        }
+
+        if play_fx && !self.reduced_motion {
+            if matches!(actual_next, ViewState::Expanded | ViewState::Peek) {
+                self.play_expand_fx(actual_next, origin, &items);
+            } else if is_waking {
+                self.standby_wake_start = Some(Instant::now());
+            }
+        }
+
+        if actual_next == ViewState::Expanded {
+            let _ = unsafe { SetForegroundWindow(self.hwnd) };
+            self.scroll_y = 0.0;
+            self.scroll_target_y = 0.0;
+        }
+
+        self.render_and_present();
+        self.sync_anim_timer();
+    }
+
+    /// Zero-double-flash collapse choreography matching `docs/dock-prototype.html`.
+    fn collapse_to_rest(&mut self) {
+        if self.busy_lock {
+            return;
+        }
+        let items = self.visible_items();
+        let target = self.rest_state(&items);
+        if self.view == target {
+            return;
+        }
+        if self.reduced_motion {
+            self.transition_to(target, true, false, None);
+            return;
+        }
+
+        self.busy_lock = true;
+        self.retreat_view = Some(self.view);
+        self.retreat_start = Some(Instant::now());
+        self.play_close_blade(self.view, &items);
+        self.schedule_action(80.0, PendingActionKind::CollapseStage2 { target });
+        self.sync_anim_timer();
+        self.render_and_present();
+    }
+
+    fn collapse_standby_to_silent(&mut self) {
+        if self.busy_lock || self.view != ViewState::Standby {
+            return;
+        }
+        if self.reduced_motion {
+            self.transition_to(ViewState::Silent, true, false, None);
+            return;
+        }
+        self.busy_lock = true;
+        self.standby_wake_start = None;
+        self.standby_retract_start = Some(Instant::now());
+        self.schedule_action(45.0, PendingActionKind::StandbyToSilentStage2);
+        self.sync_anim_timer();
+        self.render_and_present();
+    }
+
+    fn trigger_header_count_tick(&mut self, from: usize, to: usize) {
+        self.last_displayed_count = to;
+        if self.reduced_motion {
+            self.count_anim = None;
+        } else {
+            self.count_anim = Some(FloatAnim::new(
+                from as f32,
+                to as f32,
+                Instant::now(),
+                0.0,
+                260.0,
+                EASE_OP,
+            ));
+        }
+    }
+
+    fn trigger_peek_jump(&mut self) {
+        if self.busy_lock || self.view != ViewState::Peek {
+            return;
+        }
+        let items = self.visible_items();
+        let Some(key) = self.peek_item_key.clone() else {
+            return;
+        };
+        let Some(item) = items.iter().find(|i| i.key == key).cloned() else {
+            return;
+        };
+        self.busy_lock = true;
+        self.peek_hover_hold = true;
+        self.peek_locked_label = Some("LOCK");
+        let now = Instant::now();
+        self.peek_ribbon = Some(RibbonState {
+            text: "↵ CTRL+K // 正在跳转".to_string(),
+            text_rgb: if item.kind == NotifKind::Approval {
+                COL_YELLOW
+            } else {
+                COL_BLUE_BRIGHT
+            },
+            start: now,
+        });
+        if !self.reduced_motion {
+            self.reticles = Some(ReticleAnim {
+                start: now,
+                is_jump_lock: true,
+            });
+            self.peek_body_sheen = Some(now);
+        }
+        let hold_ms = if self.reduced_motion { 90.0 } else { 330.0 };
+        self.schedule_action(
+            hold_ms,
+            PendingActionKind::FinishPeekJump {
+                key: item.key,
+                hint: item.conversation_hint,
+                body: item.body,
+                kind: item.kind,
+                arrival: item.arrival_unix_secs,
+            },
+        );
+        self.sync_anim_timer();
+        self.render_and_present();
+    }
+
+    fn trigger_peek_disappear(&mut self, mode: PeekDisappearMode) {
+        if self.busy_lock || self.view != ViewState::Peek {
+            return;
+        }
+        let Some(key) = self.peek_item_key.clone() else {
+            return;
+        };
+        self.busy_lock = true;
+        self.peek_hover_hold = true;
+        let (text, rgb, delay) = match mode {
+            PeekDisappearMode::Read => ("✓ READ // 已标为已读", COL_BLUE_BRIGHT, 180.0),
+            PeekDisappearMode::Dismiss => ("× DISMISSED // 已忽略", 0xCFD6DC, 160.0),
+            PeekDisappearMode::Timeout => ("TIMEOUT // 自动收回", 0xCFD6DC, 150.0),
+        };
+        self.peek_ribbon = Some(RibbonState {
+            text: text.to_string(),
+            text_rgb: rgb,
+            start: Instant::now(),
+        });
+        let actual_delay = if self.reduced_motion { 0.0 } else { delay };
+        self.schedule_action(actual_delay, PendingActionKind::FinishPeekDisappear { mode, key });
+        self.sync_anim_timer();
+        self.render_and_present();
+    }
+
+    fn trigger_expanded_card_jump(&mut self, card: CardHit) {
+        if self.busy_lock || self.view != ViewState::Expanded {
+            return;
+        }
+        self.busy_lock = true;
+        self.list_is_jumping = true;
+        let now = Instant::now();
+        if let Some(anim) = self.card_anims.get_mut(&card.key) {
+            anim.jump_target = true;
+            if !self.reduced_motion {
+                anim.sheen_start = Some(now);
+            }
+        }
+        self.peek_ribbon = Some(RibbonState {
+            text: "↵ CTRL+K // 正在跳转".to_string(),
+            text_rgb: if card.kind == NotifKind::Approval {
+                COL_YELLOW
+            } else {
+                COL_BLUE_BRIGHT
+            },
+            start: now,
+        });
+        if !self.reduced_motion {
+            self.reticles = Some(ReticleAnim {
+                start: now,
+                is_jump_lock: true,
+            });
+        }
+        let lock_ms = if self.reduced_motion { 90.0 } else { 340.0 };
+        self.schedule_action(
+            lock_ms,
+            PendingActionKind::FinishExpandedJump {
+                key: card.key,
+                hint: card.conversation_hint,
+                body: card.body,
+                kind: card.kind,
+                arrival: card.arrival_unix_secs,
+            },
+        );
+        self.sync_anim_timer();
+        self.render_and_present();
+    }
+
+    fn dismiss_card_with_fx(&mut self, card: CardHit) {
+        if self.busy_lock {
+            return;
+        }
+        let prev_unread = self.visible_items().iter().filter(|i| !i.read).count();
+        if self.reduced_motion {
+            if let Ok(mut guard) = self.shared.lock() {
+                if guard.history.dismiss(&card.key) {
+                    save_history(&guard.history);
+                }
+            }
+            self.reload_items_cache();
+            let next_unread = self.cached_items.iter().filter(|i| !i.read).count();
+            self.trigger_header_count_tick(prev_unread, next_unread);
+            self.render_and_present();
+            return;
+        }
+        if let Some(anim) = self.card_anims.get_mut(&card.key) {
+            if !matches!(anim.dismiss_phase, DismissPhase::None) {
+                return;
+            }
+            anim.dismiss_phase = DismissPhase::SlideOut(Instant::now());
+        }
+        self.schedule_action(
+            150.0,
+            PendingActionKind::StartCardCollapseGap {
+                key: card.key,
+                card_h: card.rect.h(),
+            },
+        );
+        self.sync_anim_timer();
+        self.render_and_present();
+    }
+
+    fn clear_all_in_expanded_with_fx(&mut self) {
+        if self.busy_lock {
+            return;
+        }
+        let items = self.visible_items();
+        if items.is_empty() {
+            return;
+        }
+        let prev_unread = items.iter().filter(|i| !i.read).count();
+        if self.reduced_motion {
+            if let Ok(mut guard) = self.shared.lock() {
+                if guard.history.clear_visible() {
+                    save_history(&guard.history);
+                }
+            }
+            self.reload_items_cache();
+            self.scroll_y = 0.0;
+            self.scroll_target_y = 0.0;
+            self.trigger_header_count_tick(prev_unread, 0);
+            self.sync_known_visible_keys();
+            self.render_and_present();
+            return;
+        }
+        self.busy_lock = true;
+        for (idx, item) in items.iter().enumerate() {
+            self.schedule_action(
+                (idx as f32) * 35.0,
+                PendingActionKind::StartClearCardSlide {
+                    key: item.key.clone(),
+                },
+            );
+        }
+        self.schedule_action(
+            (items.len() as f32) * 35.0 + 165.0,
+            PendingActionKind::FinalizeClearAll,
+        );
+        self.sync_anim_timer();
+    }
+
+    fn sync_known_visible_keys(&mut self) {
+        self.known_visible_keys = self
+            .visible_items()
+            .into_iter()
+            .map(|i| i.key)
+            .collect();
+    }
+
+    fn show_toast(&mut self, text: &str) {
+        self.toast_text = Some(text.to_string());
+        unsafe {
+            let _ = SetTimer(self.hwnd, TIMER_HIDE_TOAST, 1500, None);
+        }
+        self.render_and_present();
+    }
+
+    fn perform_jump_and_mark_read(
+        &mut self,
+        key: &str,
+        kind: NotifKind,
+        body: &str,
+        arrival: i64,
+        hint: Option<String>,
+    ) {
+        if let Ok(mut guard) = self.shared.lock() {
+            if guard.history.mark_read_single(key) {
+                save_history(&guard.history);
+            }
+        }
+        let mut resolved_hint = hint;
+        if resolved_hint.is_none() && kind == NotifKind::Approval {
+            if let Some(m) = crate::transcript::resolve_approval_match(body, arrival) {
+                if let Ok(mut guard) = self.shared.lock() {
+                    if guard.history.set_conversation_info(
+                        key,
+                        Some(m.conversation_id),
+                        Some(m.hint.clone()),
+                    ) {
+                        save_history(&guard.history);
+                    }
+                }
+                resolved_hint = Some(m.hint);
+            }
+        }
+        self.reload_items_cache();
+        let _ = jump_to_antigravity_conversation(
+            resolved_hint.as_deref(),
+            self.config.auto_jump_conversation,
+            self.config.jump_enter_delay_ms,
+        );
+    }
+
+    fn set_dock_edge(&mut self, edge: DockEdge) {
+        if self.config.dock_edge == edge {
+            return;
+        }
+        self.config.dock_edge = edge;
+        self.config.dock_offset_dip = None;
+        save_config(&self.config);
+        self.refresh_monitor();
+        self.transition_to(self.view, true, false, None);
+    }
+
+    fn refresh_monitor(&mut self) {
+        let mon = target_dock_monitor(self.prefer_secondary);
+        self.monitor_work = mon.work;
+        self.eff_dpi = compute_effective_dpi_for_monitor(mon.work, mon.dpi);
+    }
+
+    fn apply_topmost(&self) {
+        unsafe {
+            let after = if self.config.topmost {
+                HWND_TOPMOST
+            } else {
+                HWND_NOTOPMOST
+            };
+            let _ = SetWindowPos(
+                self.hwnd,
+                after,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+
+    fn verify_pointer_still_inside(&mut self) {
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt).is_err() } {
+            return;
+        }
+        let inside = pt.x >= self.last_shell_rc.left
+            && pt.x < self.last_shell_rc.right
+            && pt.y >= self.last_shell_rc.top
+            && pt.y < self.last_shell_rc.bottom;
+        if inside {
+            let scale = (self.eff_dpi / 96.0).max(1.0);
+            self.pointer_inside_shell = true;
+            self.hover_x = (pt.x - self.last_shell_rc.left) as f32 / scale;
+            self.hover_y = (pt.y - self.last_shell_rc.top) as f32 / scale;
+        } else {
+            self.pointer_inside_shell = false;
+            self.hover_x = -100.0;
+            self.hover_y = -100.0;
+            if self.view == ViewState::Peek && !self.busy_lock {
+                self.peek_hover_hold = false;
+            }
+        }
+    }
+
+    fn needs_anim_tick(&self, now: Instant) -> bool {
+        if !self.pending_actions.is_empty() {
+            return true;
+        }
+        if self.view == ViewState::Peek
+            && self.config.peek_auto_hide
+            && !self.peek_hover_hold
+            && !self.busy_lock
+        {
+            return true;
+        }
+        if self.dwell_start.is_some() || self.silent_grace_until.is_some() {
+            return true;
+        }
+        if (self.scroll_target_y - self.scroll_y).abs() > 0.35 {
+            return true;
+        }
+        if !self.shell_w_anim.is_done(now)
+            || !self.shell_h_anim.is_done(now)
+            || !self.cut_anim.is_done(now)
+            || !self.sh_off_anim.is_done(now)
+        {
+            return true;
+        }
+        if self.shutter.as_ref().map(|s| !s.is_done(now)).unwrap_or(false) {
+            return true;
+        }
+        if anim_progress(self.signal_wipe_start, 200.0, 380.0, now).is_some() {
+            return true;
+        }
+        if let Some(r) = self.reticles {
+            if r.is_jump_lock {
+                if anim_progress(Some(r.start), 0.0, 260.0, now).is_some() {
+                    return true;
+                }
+            } else if anim_progress(Some(r.start), 80.0, 520.0, now).is_some() {
+                return true;
+            }
+        }
+        if anim_progress(self.wake_start, 0.0, 560.0, now).is_some() {
+            return true;
+        }
+        if anim_progress(self.retreat_start, 0.0, 140.0, now).is_some() {
+            return true;
+        }
+        if anim_progress(self.standby_wake_start, 0.0, 190.0, now).is_some() {
+            return true;
+        }
+        if anim_progress(self.standby_retract_start, 0.0, 170.0, now).is_some() {
+            return true;
+        }
+        if anim_progress(self.peek_body_retract_start, 0.0, 120.0, now).is_some() {
+            return true;
+        }
+        if self.count_anim.map(|a| !a.is_done(now)).unwrap_or(false) {
+            return true;
+        }
+        if anim_progress(self.exp_header_sheen, 0.0, 420.0, now).is_some()
+            || anim_progress(self.peek_body_sheen, 0.0, 420.0, now).is_some()
+            || anim_progress(self.peek_close_sheen, 0.0, 380.0, now).is_some()
+            || anim_progress(self.standby_sheen, 0.0, 420.0, now).is_some()
+        {
+            return true;
+        }
+        if self.hover_needs_step(self.exp_header_hover_t, self.pointer_inside_shell && self.exp_header_hit.contains(self.hover_x, self.hover_y))
+            || self.hover_needs_step(self.peek_body_hover_t, self.pointer_inside_shell && self.peek_body_hit.contains(self.hover_x, self.hover_y))
+            || self.hover_needs_step(self.peek_close_hover_t, self.pointer_inside_shell && self.peek_close_hit.contains(self.hover_x, self.hover_y))
+            || self.hover_needs_step(self.standby_hover_t, self.pointer_inside_shell && self.view == ViewState::Standby)
+            || self.hover_needs_step(self.silent_hover_t, self.pointer_inside_shell && self.view == ViewState::Silent)
+        {
+            return true;
+        }
+        for (i, hit) in self.toolbar_hits.iter().enumerate() {
+            if i < 4
+                && self.hover_needs_step(
+                    self.toolbar_hover_t[i],
+                    self.pointer_inside_shell && hit.rect.contains(self.hover_x, self.hover_y),
+                )
+            {
+                return true;
+            }
+        }
+        for item in &self.cached_items {
+            if let Some(a) = self.card_anims.get(&item.key) {
+                let target_read = if item.read { 1.0 } else { 0.0 };
+                if (a.read_t - target_read).abs() > 0.01 {
+                    return true;
+                }
+                let target_hover = if self.pointer_inside_shell
+                    && self
+                        .card_hits
+                        .iter()
+                        .any(|c| c.key == item.key && c.rect.contains(self.hover_x, self.hover_y))
+                {
+                    1.0
+                } else {
+                    0.0
+                };
+                if self.hover_needs_step(a.hover_t, target_hover > 0.5) {
+                    return true;
+                }
+                if anim_progress(a.sheen_start, 0.0, 420.0, now).is_some()
+                    || anim_progress(a.stagger_start, a.stagger_delay_ms, 380.0, now).is_some()
+                    || anim_progress(a.slot_reveal_start, 0.0, 400.0, now).is_some()
+                    || anim_progress(a.jump_retract_start, 0.0, 120.0, now).is_some()
+                {
+                    return true;
+                }
+                if !matches!(a.dismiss_phase, DismissPhase::None) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn hover_needs_step(&self, cur: f32, want: bool) -> bool {
+        if self.reduced_motion {
+            return false;
+        }
+        let target = if want { 1.0 } else { 0.0 };
+        (cur - target).abs() > 0.01
+    }
+
+    fn step_hover(cur: &mut f32, want: bool, dt_ms: f32, reduced: bool) {
+        let target = if want { 1.0 } else { 0.0 };
+        if reduced {
+            *cur = target;
+            return;
+        }
+        let speed = if want { 1.0 / 160.0 } else { 1.0 / 180.0 };
+        if *cur < target {
+            *cur = (*cur + dt_ms * speed).min(target);
+        } else {
+            *cur = (*cur - dt_ms * speed).max(target);
+        }
+    }
+
+    fn sync_anim_timer(&mut self) {
+        let want = self.needs_anim_tick(Instant::now());
+        if want && !self.anim_timer_active {
+            self.last_frame_ts = Instant::now();
+            unsafe {
+                // 10ms aligns to 1 Windows default clock tick (~15.625ms ≈ 64fps) instead of 2 ticks (~32fps).
+                let _ = SetTimer(self.hwnd, TIMER_ANIM, 10, None);
+            }
+            self.anim_timer_active = true;
+        } else if !want && self.anim_timer_active {
+            unsafe {
+                let _ = KillTimer(self.hwnd, TIMER_ANIM);
+            }
+            self.anim_timer_active = false;
+        }
+    }
+
+    fn tick_animations(&mut self) {
+        let now = Instant::now();
+        let dt_ms = (now.saturating_duration_since(self.last_frame_ts).as_secs_f32() * 1000.0)
+            .clamp(1.0, 100.0);
+        self.last_frame_ts = now;
+
+        // 1. Due scheduled actions
+        let mut due_actions = Vec::new();
+        self.pending_actions.retain(|a| {
+            if now >= a.due {
+                due_actions.push(a.kind.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for action in due_actions {
+            self.execute_pending_action(action);
+        }
+
+        // 2. Top-edge dwell charge
+        if let Some(ds) = self.dwell_start {
+            let dwell = self.config.top_dwell_ms as f32;
+            let elapsed = now.saturating_duration_since(ds).as_secs_f32() * 1000.0;
+            if dwell <= 0.0 || elapsed >= dwell {
+                self.dwell_start = None;
+                self.transition_to(ViewState::Standby, false, true, None);
+                return;
+            }
+        }
+
+        // 3. Grace timer for 0-unread hover-woken standby -> silent
+        if let Some(until) = self.silent_grace_until {
+            if now >= until {
+                self.silent_grace_until = None;
+                let items = self.visible_items();
+                if self.view == ViewState::Standby
+                    && !items.iter().any(|i| !i.read)
+                    && !self.pointer_inside_shell
+                    && !self.busy_lock
+                {
+                    self.collapse_standby_to_silent();
+                    return;
+                }
+            }
+        }
+
+        // 4. Peek countdown
+        if self.view == ViewState::Peek
+            && self.config.peek_auto_hide
+            && !self.peek_hover_hold
+            && !self.busy_lock
+        {
+            self.peek_remaining_ms = (self.peek_remaining_ms - dt_ms).max(0.0);
+            if self.peek_remaining_ms <= 0.0 {
+                self.trigger_peek_disappear(PeekDisappearMode::Timeout);
+                return;
+            }
+        }
+
+        // 4b. Smooth exponential wheel scroll damping
+        let sdiff = self.scroll_target_y - self.scroll_y;
+        if sdiff.abs() > 0.35 {
+            if self.reduced_motion {
+                self.scroll_y = self.scroll_target_y;
+            } else {
+                let factor = 1.0 - (-dt_ms / 55.0).exp();
+                self.scroll_y += sdiff * factor;
+            }
+        } else if sdiff != 0.0 {
+            self.scroll_y = self.scroll_target_y;
+        }
+
+        // 5. Smooth hover & read transitions
+        let exp_h_want = self.pointer_inside_shell
+            && self.view == ViewState::Expanded
+            && self.exp_header_hit.contains(self.hover_x, self.hover_y);
+        if exp_h_want && self.exp_header_hover_t < 0.02 && !self.reduced_motion {
+            self.exp_header_sheen = Some(now);
+        }
+        Self::step_hover(&mut self.exp_header_hover_t, exp_h_want, dt_ms, self.reduced_motion);
+
+        let peek_b_want = self.pointer_inside_shell
+            && self.view == ViewState::Peek
+            && self.peek_body_hit.contains(self.hover_x, self.hover_y);
+        if peek_b_want && self.peek_body_hover_t < 0.02 && !self.reduced_motion {
+            self.peek_body_sheen = Some(now);
+        }
+        Self::step_hover(&mut self.peek_body_hover_t, peek_b_want, dt_ms, self.reduced_motion);
+
+        let peek_c_want = self.pointer_inside_shell
+            && self.view == ViewState::Peek
+            && self.peek_close_hit.contains(self.hover_x, self.hover_y);
+        if peek_c_want && self.peek_close_hover_t < 0.02 && !self.reduced_motion {
+            self.peek_close_sheen = Some(now);
+        }
+        Self::step_hover(&mut self.peek_close_hover_t, peek_c_want, dt_ms, self.reduced_motion);
+
+        let standby_want = self.pointer_inside_shell && self.view == ViewState::Standby;
+        if standby_want && self.standby_hover_t < 0.02 && !self.reduced_motion {
+            self.standby_sheen = Some(now);
+        }
+        Self::step_hover(&mut self.standby_hover_t, standby_want, dt_ms, self.reduced_motion);
+
+        let silent_want = self.pointer_inside_shell && self.view == ViewState::Silent;
+        Self::step_hover(&mut self.silent_hover_t, silent_want, dt_ms, self.reduced_motion);
+
+        for (i, hit) in self.toolbar_hits.iter().enumerate() {
+            if i < 4 {
+                let want = self.pointer_inside_shell && hit.rect.contains(self.hover_x, self.hover_y);
+                Self::step_hover(&mut self.toolbar_hover_t[i], want, dt_ms, self.reduced_motion);
+            }
+        }
+
+        let items = self.visible_items();
+        for item in &items {
+            let want_hover = self.pointer_inside_shell
+                && self.view == ViewState::Expanded
+                && self
+                    .card_hits
+                    .iter()
+                    .any(|c| c.key == item.key && c.rect.contains(self.hover_x, self.hover_y));
+            let anim = self
+                .card_anims
+                .entry(item.key.clone())
+                .or_insert_with(|| CardAnimState::new(item.read));
+            if want_hover && anim.hover_t < 0.02 && !self.reduced_motion {
+                anim.sheen_start = Some(now);
+            }
+            Self::step_hover(&mut anim.hover_t, want_hover, dt_ms, self.reduced_motion);
+            let target_read = if item.read { 1.0 } else { 0.0 };
+            if self.reduced_motion {
+                anim.read_t = target_read;
+            } else {
+                let rstep = dt_ms / 200.0;
+                if anim.read_t < target_read {
+                    anim.read_t = (anim.read_t + rstep).min(target_read);
+                } else {
+                    anim.read_t = (anim.read_t - rstep).max(target_read);
+                }
+            }
+        }
+
+        // Cleanup finished one-shot animations
+        if self.shutter.as_ref().map(|s| s.is_done(now)).unwrap_or(false) {
+            self.shutter = None;
+        }
+        if self.count_anim.map(|a| a.is_done(now)).unwrap_or(false) {
+            self.last_displayed_count = items.iter().filter(|i| !i.read).count();
+            self.count_anim = None;
+        }
+        if anim_progress(self.signal_wipe_start, 200.0, 380.0, now).is_none() {
+            self.signal_wipe_start = None;
+        }
+        if anim_progress(self.wake_start, 0.0, 560.0, now).is_none() {
+            self.wake_start = None;
+        }
+        if anim_progress(self.exp_header_sheen, 0.0, 420.0, now).is_none() {
+            self.exp_header_sheen = None;
+        }
+        if anim_progress(self.peek_body_sheen, 0.0, 420.0, now).is_none() {
+            self.peek_body_sheen = None;
+        }
+        if anim_progress(self.peek_close_sheen, 0.0, 380.0, now).is_none() {
+            self.peek_close_sheen = None;
+        }
+        if anim_progress(self.standby_sheen, 0.0, 420.0, now).is_none() {
+            self.standby_sheen = None;
+        }
+        for anim in self.card_anims.values_mut() {
+            if anim_progress(anim.sheen_start, 0.0, 420.0, now).is_none() {
+                anim.sheen_start = None;
+            }
+            if anim_progress(anim.stagger_start, anim.stagger_delay_ms, 380.0, now).is_none() {
+                anim.stagger_start = None;
+            }
+            if anim_progress(anim.slot_reveal_start, 0.0, 400.0, now).is_none() {
+                anim.slot_reveal_start = None;
+            }
+        }
+        if let Some(r) = self.reticles {
+            let dur = if r.is_jump_lock { 260.0 } else { 520.0 };
+            let delay = if r.is_jump_lock { 0.0 } else { 80.0 };
+            if anim_progress(Some(r.start), delay, dur, now).is_none() && !self.busy_lock {
+                self.reticles = None;
+            }
+        }
+
+        self.render_and_present();
+        self.sync_anim_timer();
+    }
+
+    fn execute_pending_action(&mut self, action: PendingActionKind) {
+        let now = Instant::now();
+        match action {
+            PendingActionKind::CollapseStage2 { target } => {
+                self.retreat_view = None;
+                self.retreat_start = None;
+                self.pending_reveal = Some(target);
+                self.view = target;
+                let items = self.visible_items();
+                let (tw, th) = self.target_dims(target, &items);
+                self.start_morph_to(
+                    tw,
+                    th,
+                    outer_chamfer_for_state(target),
+                    shadow_offset_for_state(target),
+                    230.0,
+                );
+                self.schedule_action(115.0, PendingActionKind::CollapseReveal { target });
+            }
+            PendingActionKind::CollapseReveal { target } => {
+                self.pending_reveal = None;
+                if target == ViewState::Standby && self.view == ViewState::Standby {
+                    self.standby_wake_start = Some(now);
+                }
+                self.busy_lock = false;
+                self.verify_pointer_still_inside();
+            }
+            PendingActionKind::StandbyToSilentStage2 => {
+                self.standby_retract_start = None;
+                self.pending_reveal = Some(ViewState::Silent);
+                self.view = ViewState::Silent;
+                let items = self.visible_items();
+                let (tw, th) = self.target_dims(ViewState::Silent, &items);
+                self.start_morph_to(
+                    tw,
+                    th,
+                    outer_chamfer_for_state(ViewState::Silent),
+                    shadow_offset_for_state(ViewState::Silent),
+                    230.0,
+                );
+                self.schedule_action(95.0, PendingActionKind::StandbyToSilentReveal);
+            }
+            PendingActionKind::StandbyToSilentReveal => {
+                self.pending_reveal = None;
+                self.busy_lock = false;
+                self.verify_pointer_still_inside();
+            }
+            PendingActionKind::FinishPeekJump {
+                key,
+                hint,
+                body,
+                kind,
+                arrival,
+            } => {
+                self.perform_jump_and_mark_read(&key, kind, &body, arrival, hint);
+                if self.reduced_motion {
+                    self.peek_ribbon = None;
+                    self.peek_locked_label = None;
+                    self.reticles = None;
+                    self.busy_lock = false;
+                    self.collapse_to_rest();
+                } else {
+                    self.peek_body_retract_start = Some(now);
+                    self.schedule_action(110.0, PendingActionKind::FinishPeekJumpRetract);
+                }
+            }
+            PendingActionKind::FinishPeekJumpRetract => {
+                self.peek_body_retract_start = None;
+                self.peek_ribbon = None;
+                self.peek_locked_label = None;
+                self.reticles = None;
+                self.busy_lock = false;
+                self.collapse_to_rest();
+            }
+            PendingActionKind::FinishPeekDisappear { mode, key } => {
+                match mode {
+                    PeekDisappearMode::Read => {
+                        if let Ok(mut guard) = self.shared.lock() {
+                            if guard.history.mark_read_single(&key) {
+                                save_history(&guard.history);
+                            }
+                        }
+                        self.reload_items_cache();
+                    }
+                    PeekDisappearMode::Dismiss => {
+                        if let Ok(mut guard) = self.shared.lock() {
+                            if guard.history.dismiss(&key) {
+                                save_history(&guard.history);
+                            }
+                        }
+                        self.reload_items_cache();
+                    }
+                    PeekDisappearMode::Timeout => {}
+                }
+                self.peek_ribbon = None;
+                self.busy_lock = false;
+                self.collapse_to_rest();
+            }
+            PendingActionKind::FinishExpandedJump {
+                key,
+                hint,
+                body,
+                kind,
+                arrival,
+            } => {
+                self.perform_jump_and_mark_read(&key, kind, &body, arrival, hint);
+                if self.reduced_motion {
+                    self.list_is_jumping = false;
+                    self.reticles = None;
+                    self.peek_ribbon = None;
+                    if let Some(a) = self.card_anims.get_mut(&key) {
+                        a.jump_target = false;
+                    }
+                    self.busy_lock = false;
+                    self.collapse_to_rest();
+                } else {
+                    if let Some(a) = self.card_anims.get_mut(&key) {
+                        a.jump_retract_start = Some(now);
+                    }
+                    self.schedule_action(120.0, PendingActionKind::FinishExpandedJumpRetract);
+                }
+            }
+            PendingActionKind::FinishExpandedJumpRetract => {
+                self.list_is_jumping = false;
+                self.reticles = None;
+                self.peek_ribbon = None;
+                for a in self.card_anims.values_mut() {
+                    a.jump_target = false;
+                    a.jump_retract_start = None;
+                }
+                self.busy_lock = false;
+                self.collapse_to_rest();
+            }
+            PendingActionKind::StartCardCollapseGap { key, card_h } => {
+                if let Some(a) = self.card_anims.get_mut(&key) {
+                    a.dismiss_phase = DismissPhase::CollapseGap(now, card_h);
+                }
+                self.schedule_action(155.0, PendingActionKind::FinalizeCardDismiss { key });
+            }
+            PendingActionKind::FinalizeCardDismiss { key } => {
+                let prev_unread = self.cached_items.iter().filter(|i| !i.read).count();
+                if let Ok(mut guard) = self.shared.lock() {
+                    if guard.history.dismiss(&key) {
+                        save_history(&guard.history);
+                    }
+                }
+                self.reload_items_cache();
+                self.card_anims.remove(&key);
+                let next_unread = self.cached_items.iter().filter(|i| !i.read).count();
+                self.trigger_header_count_tick(prev_unread, next_unread);
+            }
+            PendingActionKind::StartClearCardSlide { key } => {
+                if let Some(a) = self.card_anims.get_mut(&key) {
+                    a.dismiss_phase = DismissPhase::SlideOut(now);
+                }
+            }
+            PendingActionKind::FinalizeClearAll => {
+                let prev_unread = self.cached_items.iter().filter(|i| !i.read).count();
                 if let Ok(mut guard) = self.shared.lock() {
                     if guard.history.clear_visible() {
                         save_history(&guard.history);
                     }
                 }
+                self.reload_items_cache();
+                self.card_anims.clear();
                 self.scroll_y = 0.0;
+                self.scroll_target_y = 0.0;
+                self.busy_lock = false;
+                self.trigger_header_count_tick(prev_unread, 0);
                 self.sync_known_visible_keys();
-                self.request_repaint();
             }
-            HeaderBtn::Collapse => {
-                if self.collapsed {
-                    self.expand();
+        }
+    }
+
+    fn render_and_present(&mut self) {
+        let now = Instant::now();
+        let items = self.visible_items();
+        self.sync_card_anims(&items);
+        let scale = (self.eff_dpi / 96.0).max(1.0);
+
+        let cur_w_dip = self.shell_w_anim.value(now).max(4.0);
+        let cur_h_dip = self.shell_h_anim.value(now).max(4.0);
+        self.shell_w_cur = cur_w_dip;
+        self.shell_h_cur = cur_h_dip;
+        let cur_cut = self.cut_anim.value(now).max(0.0);
+        let cur_sh_off = self.sh_off_anim.value(now).max(0.0);
+
+        let dims = dims_for_edge(self.config.dock_edge);
+        let (shell_rc, fx_side) = compute_docked_shell_rect(
+            self.monitor_work,
+            self.eff_dpi,
+            self.config.dock_edge,
+            self.config.dock_offset_dip,
+            cur_w_dip,
+            cur_h_dip,
+            dims.expanded_w,
+            dims.expanded_h,
+        );
+        self.fx_side = fx_side;
+        // Shrink transparent margin when outset lock reticles are not active to cut upload area 45-85%.
+        let margin_dip = if self.reticles.is_some() {
+            LAYERED_MARGIN_DIP
+        } else {
+            (cur_sh_off + 2.0).ceil().max(4.0)
+        };
+        let pad_px = (margin_dip * scale).round() as i32;
+        let (win_rc, shell_off_x_px, shell_off_y_px) =
+            compute_layered_window_rect(shell_rc, self.monitor_work, self.config.dock_edge, pad_px);
+        let win_w_px = (win_rc.right - win_rc.left).max(1);
+        let win_h_px = (win_rc.bottom - win_rc.top).max(1);
+
+        if !self.surface.ensure_size(win_w_px, win_h_px) {
+            return;
+        }
+        self.last_win_rc = win_rc;
+        self.last_shell_rc = shell_rc;
+        self.last_shell_win_off = (shell_off_x_px, shell_off_y_px);
+
+        let shell_rect = RectF::new(
+            shell_off_x_px as f32 / scale,
+            shell_off_y_px as f32 / scale,
+            (shell_off_x_px + (shell_rc.right - shell_rc.left)) as f32 / scale,
+            (shell_off_y_px + (shell_rc.bottom - shell_rc.top)) as f32 / scale,
+        );
+
+        let bind_rc = RECT {
+            left: 0,
+            top: 0,
+            right: win_w_px,
+            bottom: win_h_px,
+        };
+        if unsafe { self.dc_rt.BindDC(self.surface.mem_dc, &bind_rc) }.is_err() {
+            return;
+        }
+
+        let b_dip = border_dip(self.eff_dpi);
+        let (il, it, ir, ib) = inner_body_insets(self.config.dock_edge, b_dip);
+        let inner_rect = RectF::new(
+            shell_rect.l + il,
+            shell_rect.t + it,
+            shell_rect.r - ir,
+            shell_rect.b - ib,
+        );
+        let tone = self.shell_tone(&items);
+        let corner = shell_chamfer_corner(self.config.dock_edge);
+        let inner_cut = inner_chamfer(cur_cut, b_dip);
+        let shell_alpha = if self.view == ViewState::Silent && self.pending_reveal.is_none() {
+            lerp(0.84, 1.0, self.silent_hover_t)
+        } else {
+            1.0
+        };
+
+        let dc_rt = self.dc_rt.clone();
+        let factory = self.d2d_factory.clone();
+        let brush = self.solid_brush.clone();
+        let shell_layer = self.shell_layer.clone();
+        let aux_layer = self.aux_layer.clone();
+
+        let hr = unsafe {
+            dc_rt.SetDpi(self.eff_dpi, self.eff_dpi);
+            dc_rt.BeginDraw();
+            dc_rt.Clear(Some(&color_hex(0x000000, 0.0)));
+
+            // LAYER 1: Docked-edge-flush 0-blur hard offset shadow
+            let sh_rect = match self.config.dock_edge {
+                DockEdge::Right => RectF::new(
+                    shell_rect.l - cur_sh_off,
+                    shell_rect.t + cur_sh_off,
+                    shell_rect.r,
+                    shell_rect.b + cur_sh_off,
+                ),
+                DockEdge::Left => RectF::new(
+                    shell_rect.l,
+                    shell_rect.t + cur_sh_off,
+                    shell_rect.r + cur_sh_off,
+                    shell_rect.b + cur_sh_off,
+                ),
+                DockEdge::Top => RectF::new(
+                    shell_rect.l - cur_sh_off * 0.85,
+                    shell_rect.t,
+                    shell_rect.r - cur_sh_off * 0.85,
+                    shell_rect.b + cur_sh_off,
+                ),
+                DockEdge::Bottom => RectF::new(
+                    shell_rect.l - cur_sh_off * 0.85,
+                    shell_rect.t - cur_sh_off,
+                    shell_rect.r - cur_sh_off * 0.85,
+                    shell_rect.b,
+                ),
+            };
+            if let Some(sh_geo) = create_single_chamfer_geo(&factory, sh_rect, corner, cur_cut) {
+                brush.SetColor(&color_hex(COL_INK, 0.28 * shell_alpha));
+                dc_rt.FillGeometry(&sh_geo, &brush, None);
+            }
+
+            // LAYER 2: Outer 2px crisp border polygon
+            if let Some(border_geo) =
+                create_single_chamfer_geo(&factory, shell_rect, corner, cur_cut)
+            {
+                brush.SetColor(&color_hex(tone.outline_rgb(), shell_alpha));
+                dc_rt.FillGeometry(&border_geo, &brush, None);
+            }
+
+            // LAYER 3: Inner body clip layer (reuses persistent shell_layer)
+            if let Some(body_geo) =
+                create_single_chamfer_geo(&factory, inner_rect, corner, inner_cut)
+            {
+                push_geo_layer(&dc_rt, &shell_layer, inner_rect, &body_geo, shell_alpha);
+                brush.SetColor(&color_hex(COL_CANVAS, 1.0));
+                dc_rt.FillRectangle(&inner_rect.to_d2d(), &brush);
+
+                let render_view = self.retreat_view.unwrap_or(self.view);
+                let hidden_by_pending = self.pending_reveal == Some(render_view);
+                if !hidden_by_pending {
+                    let retreat_t = anim_progress(self.retreat_start, 0.0, 125.0, now);
+                    let (rx, ry, rop) = if let Some(rt_p) = retreat_t {
+                        let e = EASE_STANDARD.eval(rt_p);
+                        let (dx, dy) = match self.config.dock_edge {
+                            DockEdge::Right => (18.0 * e, 0.0),
+                            DockEdge::Left => (-18.0 * e, 0.0),
+                            DockEdge::Top => (0.0, -16.0 * e),
+                            DockEdge::Bottom => (0.0, 16.0 * e),
+                        };
+                        (dx, dy, (1.0 - e).clamp(0.0, 1.0))
+                    } else {
+                        (0.0, 0.0, 1.0)
+                    };
+
+                    let pushed_view_layer = rop < 0.999;
+                    if pushed_view_layer {
+                        let mut params = D2D1_LAYER_PARAMETERS {
+                            contentBounds: inner_rect.to_d2d(),
+                            geometricMask: ManuallyDrop::new(None),
+                            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                            maskTransform: Matrix3x2::identity(),
+                            opacity: rop,
+                            opacityBrush: ManuallyDrop::new(None),
+                            layerOptions: D2D1_LAYER_OPTIONS_NONE,
+                        };
+                        dc_rt.PushLayer(&params, &aux_layer);
+                        ManuallyDrop::drop(&mut params.geometricMask);
+                        ManuallyDrop::drop(&mut params.opacityBrush);
+                    }
+
+                    // View rect anchored to docked wall at inner_rect (content stays un-squashed during morph)
+                    let shifted = inner_rect.offset(rx, ry);
+                    match render_view {
+                        ViewState::Silent => {
+                            self.draw_silent_view(&dc_rt, &brush, shifted, now);
+                        }
+                        ViewState::Standby => {
+                            let (sw, sh) = self.target_dims(ViewState::Standby, &items);
+                            let full_inner = self.anchor_view_rect(
+                                shifted,
+                                (sw - il - ir).max(1.0),
+                                (sh - it - ib).max(1.0),
+                            );
+                            self.draw_standby_view(
+                                &factory,
+                                &dc_rt,
+                                &brush,
+                                full_inner,
+                                &items,
+                                tone,
+                                now,
+                            );
+                        }
+                        ViewState::Peek => {
+                            let (pw, ph) = self.target_dims(ViewState::Peek, &items);
+                            let full_inner = self.anchor_view_rect(
+                                shifted,
+                                (pw - il - ir).max(1.0),
+                                (ph - it - ib).max(1.0),
+                            );
+                            self.draw_peek_view(
+                                &factory,
+                                &dc_rt,
+                                &brush,
+                                full_inner,
+                                shell_rect,
+                                &items,
+                                tone,
+                                now,
+                            );
+                        }
+                        ViewState::Expanded => {
+                            let (ew, eh) = self.target_dims(ViewState::Expanded, &items);
+                            let full_inner = self.anchor_view_rect(
+                                shifted,
+                                (ew - il - ir).max(1.0),
+                                (eh - it - ib).max(1.0),
+                            );
+                            self.draw_expanded_view(
+                                &factory,
+                                &dc_rt,
+                                &brush,
+                                full_inner,
+                                shell_rect,
+                                &items,
+                                tone,
+                                now,
+                            );
+                        }
+                    }
+
+                    if pushed_view_layer {
+                        dc_rt.PopLayer();
+                    }
+                }
+
+                // Shutter blade overlay pinned to docked corner
+                if let Some(sweep) = &self.shutter {
+                    let stage = self.anchor_view_rect(inner_rect, sweep.stage_w, sweep.stage_h);
+                    draw_shutter_blade(&dc_rt, &brush, stage, sweep, now);
+                }
+
+                // 3px horizontal signal wipe line (unified data-fx-side)
+                if let Some(sp) = anim_progress(self.signal_wipe_start, 200.0, 380.0, now) {
+                    let e = EASE_EMPH.eval((sp / 0.68).clamp(0.0, 1.0));
+                    let alpha = if sp > 0.68 {
+                        ((1.0 - sp) / 0.32).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let y_top = if self.config.dock_edge == DockEdge::Bottom {
+                        inner_rect.b - 3.0
+                    } else {
+                        inner_rect.t
+                    };
+                    let ww = inner_rect.w() * e;
+                    let xl = if self.fx_side == FxSide::Left {
+                        inner_rect.l
+                    } else {
+                        inner_rect.r - ww
+                    };
+                    brush.SetColor(&color_hex(tone.signal_rgb(), alpha));
+                    dc_rt.FillRectangle(
+                        &D2D_RECT_F {
+                            left: xl,
+                            top: y_top,
+                            right: xl + ww,
+                            bottom: y_top + 3.0,
+                        },
+                        &brush,
+                    );
+                }
+
+                dc_rt.PopLayer();
+            }
+
+            // LAYER 4: Outset calibration lock reticles (inset: -7px)
+            if let Some(ret) = self.reticles {
+                let outer = shell_rect.inset(-7.0, -7.0);
+                if ret.is_jump_lock {
+                    let p = anim_progress(Some(ret.start), 0.0, 260.0, now).unwrap_or(1.0);
+                    let e = EASE_OP.eval(p);
+                    let s = lerp(1.22, 1.0, e);
+                    draw_reticles_4corner(
+                        &dc_rt,
+                        &brush,
+                        outer,
+                        12.0,
+                        2.0,
+                        s,
+                        e,
+                        tone.signal_rgb(),
+                    );
+                    brush.SetColor(&color_hex(tone.signal_rgb(), 0.48 * e));
+                    let cx = (outer.l + outer.r) * 0.5;
+                    let cy = (outer.t + outer.b) * 0.5;
+                    let sr = RectF::new(
+                        cx - outer.w() * 0.5 * s,
+                        cy - outer.h() * 0.5 * s,
+                        cx + outer.w() * 0.5 * s,
+                        cy + outer.h() * 0.5 * s,
+                    );
+                    dc_rt.DrawRectangle(&sr.to_d2d(), &brush, 1.0, None);
+                } else if let Some(p) = anim_progress(Some(ret.start), 80.0, 520.0, now) {
+                    let (op, s) = if p < 0.42 {
+                        let e = EASE_OP.eval(p / 0.42);
+                        (e, lerp(1.24, 1.0, e))
+                    } else if p < 0.78 {
+                        (1.0, 1.0)
+                    } else {
+                        (((1.0 - p) / 0.22).clamp(0.0, 1.0), 1.0)
+                    };
+                    draw_reticles_4corner(
+                        &dc_rt,
+                        &brush,
+                        outer,
+                        12.0,
+                        2.0,
+                        s,
+                        op,
+                        tone.signal_rgb(),
+                    );
+                    brush.SetColor(&color_hex(tone.signal_rgb(), 0.48 * op));
+                    let cx = (outer.l + outer.r) * 0.5;
+                    let cy = (outer.t + outer.b) * 0.5;
+                    let sr = RectF::new(
+                        cx - outer.w() * 0.5 * s,
+                        cy - outer.h() * 0.5 * s,
+                        cx + outer.w() * 0.5 * s,
+                        cy + outer.h() * 0.5 * s,
+                    );
+                    dc_rt.DrawRectangle(&sr.to_d2d(), &brush, 1.0, None);
+                }
+            }
+
+            dc_rt.EndDraw(None, None)
+        };
+
+        if hr.is_ok() {
+            let pt_dst = POINT {
+                x: win_rc.left,
+                y: win_rc.top,
+            };
+            let size = SIZE {
+                cx: win_w_px,
+                cy: win_h_px,
+            };
+            let pt_src = POINT { x: 0, y: 0 };
+            let blend = BLENDFUNCTION {
+                BlendOp: 0, // AC_SRC_OVER
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: 1, // AC_SRC_ALPHA
+            };
+            unsafe {
+                let _ = UpdateLayeredWindow(
+                    self.hwnd,
+                    HDC::default(),
+                    Some(&pt_dst),
+                    Some(&size),
+                    self.surface.mem_dc,
+                    Some(&pt_src),
+                    windows::Win32::Foundation::COLORREF(0),
+                    Some(&blend),
+                    ULW_ALPHA,
+                );
+            }
+        }
+    }
+
+    fn anchor_view_rect(&self, inner: RectF, view_w: f32, view_h: f32) -> RectF {
+        match self.config.dock_edge {
+            DockEdge::Right => RectF::new(inner.r - view_w, inner.t, inner.r, inner.t + view_h),
+            DockEdge::Left => RectF::new(inner.l, inner.t, inner.l + view_w, inner.t + view_h),
+            DockEdge::Top => RectF::new(inner.r - view_w, inner.t, inner.r, inner.t + view_h),
+            DockEdge::Bottom => RectF::new(inner.r - view_w, inner.b - view_h, inner.r, inner.b),
+        }
+    }
+
+    fn draw_silent_view(
+        &self,
+        rt: &ID2D1DCRenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        rect: RectF,
+        now: Instant,
+    ) {
+        unsafe {
+            brush.SetColor(&color_hex(COL_PAPER, 1.0));
+            rt.FillRectangle(&rect.to_d2d(), brush);
+
+            // 3px dark spine bolted to docked wall
+            brush.SetColor(&color_hex(COL_GRAPHITE, 1.0));
+            let spine = match self.config.dock_edge {
+                DockEdge::Right => RectF::new(rect.r - 3.0, rect.t, rect.r, rect.b),
+                DockEdge::Left => RectF::new(rect.l, rect.t, rect.l + 3.0, rect.b),
+                DockEdge::Top => RectF::new(rect.l, rect.t, rect.r, rect.t + 3.0),
+                DockEdge::Bottom => RectF::new(rect.l, rect.b - 3.0, rect.r, rect.b),
+            };
+            rt.FillRectangle(&spine.to_d2d(), brush);
+
+            // 3 centered ticks
+            brush.SetColor(&color_hex(COL_OUTLINE, 0.65));
+            let cx = (rect.l + rect.r) * 0.5;
+            let cy = (rect.t + rect.b) * 0.5;
+            if self.config.dock_edge.is_horizontal() {
+                let ty = if self.config.dock_edge == DockEdge::Top {
+                    cy + 1.0
                 } else {
-                    self.collapse();
+                    cy - 2.0
+                };
+                for dx in [-12.0f32, 0.0, 12.0] {
+                    rt.FillRectangle(
+                        &D2D_RECT_F {
+                            left: cx + dx - 4.0,
+                            top: ty,
+                            right: cx + dx + 4.0,
+                            bottom: ty + 2.0,
+                        },
+                        brush,
+                    );
+                }
+            } else {
+                let tx = if self.config.dock_edge == DockEdge::Right {
+                    cx - 2.0
+                } else {
+                    cx + 0.5
+                };
+                for dy in [-11.0f32, 0.0, 11.0] {
+                    rt.FillRectangle(
+                        &D2D_RECT_F {
+                            left: tx,
+                            top: cy + dy - 3.5,
+                            right: tx + 2.0,
+                            bottom: cy + dy + 3.5,
+                        },
+                        brush,
+                    );
+                }
+            }
+
+            // Top-edge anti-cross-screen dwell charge bar
+            if self.config.dock_edge == DockEdge::Top {
+                if let Some(ds) = self.dwell_start {
+                    let dur = (self.config.top_dwell_ms as f32).max(1.0);
+                    let ratio = (now.saturating_duration_since(ds).as_secs_f32() * 1000.0 / dur)
+                        .clamp(0.0, 1.0);
+                    brush.SetColor(&color_hex(COL_YELLOW, 1.0));
+                    rt.FillRectangle(
+                        &D2D_RECT_F {
+                            left: rect.l,
+                            top: rect.b - 2.0,
+                            right: rect.l + rect.w() * ratio,
+                            bottom: rect.b,
+                        },
+                        brush,
+                    );
                 }
             }
         }
     }
 
-    fn show_tray_menu(&mut self) {
+    #[allow(clippy::too_many_arguments)]
+    fn draw_standby_view(
+        &self,
+        factory: &ID2D1Factory,
+        rt: &ID2D1DCRenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        rect: RectF,
+        items: &[NotifItem],
+        tone: ShellTone,
+        now: Instant,
+    ) {
+        let clip_r = if let Some(p) = anim_progress(self.standby_retract_start, 0.0, 160.0, now) {
+            Some(clip_rect_for_retract(rect, self.config.dock_edge, p))
+        } else {
+            anim_progress(self.standby_wake_start, 0.0, 180.0, now)
+                .map(|p| clip_rect_for_wipe(rect, self.config.dock_edge, p))
+        };
+
+        unsafe {
+            if let Some(cr) = clip_r {
+                rt.PushAxisAlignedClip(&cr.to_d2d(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            }
+
+            let bg = if tone == ShellTone::Caution {
+                COL_PAPER_CAUTION
+            } else {
+                COL_PAPER
+            };
+            brush.SetColor(&color_hex(bg, 1.0));
+            rt.FillRectangle(&rect.to_d2d(), brush);
+
+            let unread = items.iter().filter(|i| !i.read).count();
+            let count_str = format!("{:02}", unread.min(99));
+            let count_rgb = if tone == ShellTone::Standby {
+                0xD9DFE4
+            } else {
+                tone.signal_rgb()
+            };
+            let chev_shift = EASE_EMPH.eval(self.standby_hover_t);
+            let sheen_p = anim_progress(self.standby_sheen, 0.0, 420.0, now);
+
+            if self.config.dock_edge.is_horizontal() {
+                // Horizontal standby (184x26)
+                let rail = if self.config.dock_edge == DockEdge::Top {
+                    RectF::new(rect.l, rect.b - 3.0, rect.r, rect.b)
+                } else {
+                    RectF::new(rect.l, rect.t, rect.r, rect.t + 3.0)
+                };
+                brush.SetColor(&color_hex(tone.signal_rgb(), 1.0));
+                rt.FillRectangle(&rail.to_d2d(), brush);
+
+                let bay_rect = RectF::new(rect.r - 62.0, rect.t, rect.r, rect.b);
+                let bay_pts = [
+                    D2D_POINT_2F { x: bay_rect.l + 9.0, y: bay_rect.t },
+                    D2D_POINT_2F { x: bay_rect.r, y: bay_rect.t },
+                    D2D_POINT_2F { x: bay_rect.r, y: bay_rect.b },
+                    D2D_POINT_2F { x: bay_rect.l, y: bay_rect.b },
+                ];
+                if let Some(bg_geo) = create_polygon_geo(factory, &bay_pts) {
+                    brush.SetColor(&color_hex(COL_GRAPHITE, 1.0));
+                    rt.FillGeometry(&bg_geo, brush, None);
+                    if let Some(sp) = sheen_p {
+                        if let Ok(layer) = rt.CreateLayer(None) {
+                            push_geo_layer(rt, &layer, bay_rect, &bg_geo, 1.0);
+                            draw_sheen_105(rt, bay_rect, sp, 0.28);
+                            rt.PopLayer();
+                        }
+                    }
+                }
+
+                // 10px static hazard strip on right edge
+                let hz_rect = RectF::new(rect.r - 10.0, rect.t, rect.r, rect.b);
+                draw_hazard_stripes(factory, rt, brush, hz_rect, tone, false);
+
+                // Count + chevron inside dark bay
+                let cw: Vec<u16> = count_str.encode_utf16().collect();
+                brush.SetColor(&color_hex(count_rgb, 1.0));
+                rt.DrawText(
+                    &cw,
+                    &self.fmt_standby_h_count,
+                    &D2D_RECT_F {
+                        left: bay_rect.l + 9.0,
+                        top: bay_rect.t,
+                        right: bay_rect.r - 24.0,
+                        bottom: bay_rect.b,
+                    },
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+                let dy = if self.config.dock_edge == DockEdge::Top {
+                    chev_shift * 1.0
+                } else {
+                    -chev_shift * 1.0
+                };
+                let ch_w: Vec<u16> = self.config.dock_edge.open_chevron().encode_utf16().collect();
+                brush.SetColor(&color_hex(COL_PAPER, 1.0));
+                rt.DrawText(
+                    &ch_w,
+                    &self.fmt_chevron_sm,
+                    &D2D_RECT_F {
+                        left: bay_rect.r - 24.0,
+                        top: bay_rect.t + dy,
+                        right: bay_rect.r - 11.0,
+                        bottom: bay_rect.b + dy,
+                    },
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+
+                // Left label area
+                let main_t = if self.config.dock_edge == DockEdge::Bottom {
+                    rect.t + 3.0
+                } else {
+                    rect.t
+                };
+                let main_b = if self.config.dock_edge == DockEdge::Top {
+                    rect.b - 3.0
+                } else {
+                    rect.b
+                };
+                let dot_y = (main_t + main_b) * 0.5 - 3.0;
+                brush.SetColor(&color_hex(tone.signal_rgb(), 1.0));
+                rt.FillRectangle(
+                    &D2D_RECT_F {
+                        left: rect.l + 9.0,
+                        top: dot_y,
+                        right: rect.l + 15.0,
+                        bottom: dot_y + 6.0,
+                    },
+                    brush,
+                );
+                let label = match tone {
+                    ShellTone::Caution => "CAUTION // 待审批",
+                    ShellTone::Unread => "UNREAD // 新完成",
+                    ShellTone::Standby => "STANDBY // 待机",
+                };
+                let lw: Vec<u16> = label.encode_utf16().collect();
+                brush.SetColor(&color_hex(tone.signal_text_rgb(), 1.0));
+                rt.DrawText(
+                    &lw,
+                    &self.fmt_mono_kicker,
+                    &D2D_RECT_F {
+                        left: rect.l + 20.0,
+                        top: main_t,
+                        right: bay_rect.l - 2.0,
+                        bottom: main_b,
+                    },
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            } else {
+                // Vertical standby (30x118)
+                let is_left = self.config.dock_edge == DockEdge::Left;
+                let rail = if is_left {
+                    RectF::new(rect.r - 3.0, rect.t, rect.r, rect.b)
+                } else {
+                    RectF::new(rect.l, rect.t, rect.l + 3.0, rect.b)
+                };
+                brush.SetColor(&color_hex(tone.signal_rgb(), 1.0));
+                rt.FillRectangle(&rail.to_d2d(), brush);
+
+                // 14px hazard header
+                let hz_rect = RectF::new(rect.l, rect.t, rect.r, rect.t + 14.0);
+                draw_hazard_stripes(factory, rt, brush, hz_rect, tone, is_left);
+
+                // 46px beveled dark count bay
+                let bay_rect = RectF::new(rect.l, rect.t + 14.0, rect.r, rect.t + 60.0);
+                let bay_pts = [
+                    D2D_POINT_2F { x: bay_rect.l, y: bay_rect.t },
+                    D2D_POINT_2F { x: bay_rect.r, y: bay_rect.t },
+                    D2D_POINT_2F { x: bay_rect.r, y: bay_rect.b - 7.0 },
+                    D2D_POINT_2F { x: bay_rect.l, y: bay_rect.b },
+                ];
+                if let Some(bg_geo) = create_polygon_geo(factory, &bay_pts) {
+                    brush.SetColor(&color_hex(COL_GRAPHITE, 1.0));
+                    rt.FillGeometry(&bg_geo, brush, None);
+                    if let Some(sp) = sheen_p {
+                        if let Ok(layer) = rt.CreateLayer(None) {
+                            push_geo_layer(rt, &layer, bay_rect, &bg_geo, 1.0);
+                            draw_sheen_105(rt, bay_rect, sp, 0.28);
+                            rt.PopLayer();
+                        }
+                    }
+                }
+                let dot_x = (rect.l + rect.r) * 0.5 - 3.0;
+                brush.SetColor(&color_hex(tone.signal_rgb(), 1.0));
+                rt.FillRectangle(
+                    &D2D_RECT_F {
+                        left: dot_x,
+                        top: bay_rect.t + 10.0,
+                        right: dot_x + 6.0,
+                        bottom: bay_rect.t + 16.0,
+                    },
+                    brush,
+                );
+                let cw: Vec<u16> = count_str.encode_utf16().collect();
+                brush.SetColor(&color_hex(count_rgb, 1.0));
+                rt.DrawText(
+                    &cw,
+                    &self.fmt_standby_v_count,
+                    &D2D_RECT_F {
+                        left: bay_rect.l,
+                        top: bay_rect.t + 19.0,
+                        right: bay_rect.r,
+                        bottom: bay_rect.b - 5.0,
+                    },
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+
+                // Bottom code + chevron
+                let pad_l = if is_left { 0.0 } else { 3.0 };
+                let pad_r = if is_left { 3.0 } else { 0.0 };
+                let code_v = match tone {
+                    ShellTone::Caution => "CAU",
+                    ShellTone::Unread => "NEW",
+                    ShellTone::Standby => "RDY",
+                };
+                let cvw: Vec<u16> = code_v.encode_utf16().collect();
+                brush.SetColor(&color_hex(tone.signal_text_rgb(), 1.0));
+                rt.DrawText(
+                    &cvw,
+                    &self.fmt_standby_code,
+                    &D2D_RECT_F {
+                        left: rect.l + pad_l,
+                        top: bay_rect.b + 6.0,
+                        right: rect.r - pad_r,
+                        bottom: bay_rect.b + 22.0,
+                    },
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+                let dx = if is_left {
+                    chev_shift * 2.0
+                } else {
+                    -chev_shift * 2.0
+                };
+                let chw: Vec<u16> = self.config.dock_edge.open_chevron().encode_utf16().collect();
+                brush.SetColor(&color_hex(COL_TEXT, 1.0));
+                rt.DrawText(
+                    &chw,
+                    &self.fmt_chevron,
+                    &D2D_RECT_F {
+                        left: rect.l + pad_l + dx,
+                        top: rect.b - 28.0,
+                        right: rect.r - pad_r + dx,
+                        bottom: rect.b - 6.0,
+                    },
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+
+            if clip_r.is_some() {
+                rt.PopAxisAlignedClip();
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_peek_view(
+        &mut self,
+        factory: &ID2D1Factory,
+        rt: &ID2D1DCRenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        rect: RectF,
+        shell_rect: RectF,
+        items: &[NotifItem],
+        tone: ShellTone,
+        now: Instant,
+    ) {
+        let is_left = self.config.dock_edge == DockEdge::Left;
+        let to_hit = |r: RectF| r.offset(-shell_rect.l, -shell_rect.t);
+
+        let item = self
+            .peek_item_key
+            .as_deref()
+            .and_then(|k| items.iter().find(|i| i.key == k))
+            .or_else(|| items.iter().find(|i| !i.read))
+            .or_else(|| items.first());
+        let Some(item) = item else {
+            return;
+        };
+
+        let bg = if tone == ShellTone::Caution {
+            COL_PAPER_CAUTION
+        } else {
+            COL_PAPER_BRIGHT
+        };
+        let meta_bg = if tone == ShellTone::Caution {
+            COL_PAPER_CAUTION_META
+        } else {
+            COL_PAPER
+        };
+
+        let wake_hz = anim_progress(self.wake_start, 100.0, 280.0, now);
+        let wake_body = anim_progress(self.wake_start, 130.0, 340.0, now);
+        let wake_prog = anim_progress(self.wake_start, 200.0, 400.0, now);
+
+        unsafe {
+            brush.SetColor(&color_hex(bg, 1.0));
+            rt.FillRectangle(&rect.to_d2d(), brush);
+            draw_grid_bg(rt, brush, rect, 20.0);
+
+            // 5px semantic rail
+            let rail = if is_left {
+                RectF::new(rect.r - 5.0, rect.t, rect.r, rect.b)
+            } else {
+                RectF::new(rect.l, rect.t, rect.l + 5.0, rect.b)
+            };
+            brush.SetColor(&color_hex(tone.signal_rgb(), 1.0));
+            rt.FillRectangle(&rail.to_d2d(), brush);
+
+            // Meta bar (30px)
+            let meta_rect = RectF::new(rect.l, rect.t, rect.r, rect.t + PEEK_META_H);
+            brush.SetColor(&color_hex(meta_bg, 1.0));
+            rt.FillRectangle(&meta_rect.to_d2d(), brush);
+            brush.SetColor(&color_hex(COL_HAIRLINE_SOFT, 1.0));
+            rt.FillRectangle(
+                &D2D_RECT_F {
+                    left: meta_rect.l,
+                    top: meta_rect.b - 1.0,
+                    right: meta_rect.r,
+                    bottom: meta_rect.b,
+                },
+                brush,
+            );
+
+            // Unified slanted dark control bay (110px): draw hazard first, then opaque metric trapezoid on top (0 ID2D1Layer)
+            let bay_w = 110.0;
+            let bay_rect = if is_left {
+                RectF::new(meta_rect.l, meta_rect.t, meta_rect.l + bay_w, meta_rect.b)
+            } else {
+                RectF::new(meta_rect.r - bay_w, meta_rect.t, meta_rect.r, meta_rect.b)
+            };
+            let hz_rect = if is_left {
+                RectF::new(bay_rect.l, bay_rect.t, bay_rect.l + 30.0, bay_rect.b)
+            } else {
+                RectF::new(bay_rect.r - 30.0, bay_rect.t, bay_rect.r, bay_rect.b)
+            };
+            let hz_wipe = wake_hz.map(|p| clip_rect_for_wipe(hz_rect, if self.fx_side == FxSide::Left { DockEdge::Left } else { DockEdge::Right }, p));
+            if let Some(hw) = hz_wipe {
+                rt.PushAxisAlignedClip(&hw.to_d2d(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            }
+            draw_hazard_stripes(factory, rt, brush, hz_rect, tone, is_left);
+            if hz_wipe.is_some() {
+                rt.PopAxisAlignedClip();
+            }
+
+            let tc_pts = if is_left {
+                [
+                    D2D_POINT_2F { x: bay_rect.l + 20.0, y: bay_rect.t },
+                    D2D_POINT_2F { x: bay_rect.r - 10.0, y: bay_rect.t },
+                    D2D_POINT_2F { x: bay_rect.r, y: bay_rect.b },
+                    D2D_POINT_2F { x: bay_rect.l + 30.0, y: bay_rect.b },
+                ]
+            } else {
+                [
+                    D2D_POINT_2F { x: bay_rect.l + 10.0, y: bay_rect.t },
+                    D2D_POINT_2F { x: bay_rect.r - 20.0, y: bay_rect.t },
+                    D2D_POINT_2F { x: bay_rect.r - 30.0, y: bay_rect.b },
+                    D2D_POINT_2F { x: bay_rect.l, y: bay_rect.b },
+                ]
+            };
+            if let Some(bgeo) = create_polygon_geo(factory, &tc_pts) {
+                brush.SetColor(&color_hex(COL_GRAPHITE, 1.0));
+                rt.FillGeometry(&bgeo, brush, None);
+            }
+
+            // Merged timer + close button (80px)
+            let tc_rect = if is_left {
+                RectF::new(bay_rect.l + 30.0, bay_rect.t, bay_rect.r, bay_rect.b)
+            } else {
+                RectF::new(bay_rect.l, bay_rect.t, bay_rect.r - 30.0, bay_rect.b)
+            };
+            self.peek_close_hit = to_hit(tc_rect);
+            let is_locked = self.peek_locked_label == Some("LOCK");
+            let is_hold = !is_locked && self.peek_hover_hold && self.config.peek_auto_hide;
+            let is_pinned = !is_locked && !self.config.peek_auto_hide;
+            let close_h = if is_locked { 0.0 } else { self.peek_close_hover_t };
+
+            if is_locked {
+                if let Some(bgeo) = create_polygon_geo(factory, &tc_pts) {
+                    brush.SetColor(&color_hex(COL_YELLOW, 1.0));
+                    rt.FillGeometry(&bgeo, brush, None);
+                }
+            } else if close_h > 0.01 {
+                if let Some(bgeo) = create_polygon_geo(factory, &tc_pts) {
+                    brush.SetColor(&color_hex(COL_INK, close_h));
+                    rt.FillGeometry(&bgeo, brush, None);
+                }
+                if let Some(sp) = anim_progress(self.peek_close_sheen, 0.0, 380.0, now) {
+                    draw_sheen_105(rt, tc_rect, sp, 0.24);
+                }
+            }
+            if is_hold || close_h > 0.01 {
+                let bar_scale = if is_hold { 1.0 } else { EASE_EMPH.eval(close_h) };
+                let bar_rgb = if is_hold { COL_YELLOW } else { tone.signal_rgb() };
+                let bw = tc_rect.w() * bar_scale;
+                let bl = if is_left { tc_rect.r - bw } else { tc_rect.l };
+                brush.SetColor(&color_hex(bar_rgb, 1.0));
+                rt.FillRectangle(
+                    &D2D_RECT_F {
+                        left: bl,
+                        top: tc_rect.b - 2.0,
+                        right: bl + bw,
+                        bottom: tc_rect.b,
+                    },
+                    brush,
+                );
+            }
+
+            let tc_label = if is_locked {
+                "LOCK".to_string()
+            } else if close_h > 0.45 {
+                "× 关闭".to_string()
+            } else if is_pinned {
+                "PIN · ×".to_string()
+            } else if is_hold {
+                "HOLD · ×".to_string()
+            } else {
+                format!("{:.1}s · ×", self.peek_remaining_ms / 1000.0)
+            };
+            let tc_fg = if is_locked {
+                COL_INK
+            } else if close_h > 0.45 {
+                tone.signal_rgb()
+            } else if is_hold {
+                COL_YELLOW
+            } else if is_pinned {
+                if tone == ShellTone::Caution {
+                    COL_YELLOW
+                } else {
+                    COL_BLUE_BRIGHT
+                }
+            } else {
+                COL_PAPER
+            };
+            let tcw: Vec<u16> = tc_label.encode_utf16().collect();
+            brush.SetColor(&color_hex(tc_fg, 1.0));
+            rt.DrawText(
+                &tcw,
+                &self.fmt_peek_timer,
+                &tc_rect.to_d2d(),
+                brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+
+            // Dot + Code + Time
+            let code_txt = if item.kind == NotifKind::Approval {
+                "CAUTION // 待审批"
+            } else {
+                "RI // 已完成"
+            };
+            let rel = format_relative_time(item.arrival_unix_secs, Utc::now().timestamp());
+            let rel_w: Vec<u16> = rel.encode_utf16().collect();
+            let code_w: Vec<u16> = code_txt.encode_utf16().collect();
+            let dot_y = (meta_rect.t + meta_rect.b) * 0.5 - 3.0;
+            if is_left {
+                brush.SetColor(&color_hex(tone.signal_rgb(), 1.0));
+                rt.FillRectangle(
+                    &D2D_RECT_F {
+                        left: meta_rect.r - 17.0,
+                        top: dot_y,
+                        right: meta_rect.r - 11.0,
+                        bottom: dot_y + 6.0,
+                    },
+                    brush,
+                );
+                brush.SetColor(&color_hex(tone.signal_text_rgb(), 1.0));
+                rt.DrawText(
+                    &code_w,
+                    &self.fmt_mono_code_r,
+                    &D2D_RECT_F {
+                        left: bay_rect.r + 48.0,
+                        top: meta_rect.t,
+                        right: meta_rect.r - 22.0,
+                        bottom: meta_rect.b,
+                    },
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+                brush.SetColor(&color_hex(COL_META, 1.0));
+                rt.DrawText(
+                    &rel_w,
+                    &self.fmt_time_l,
+                    &D2D_RECT_F {
+                        left: bay_rect.r + 4.0,
+                        top: meta_rect.t,
+                        right: bay_rect.r + 48.0,
+                        bottom: meta_rect.b,
+                    },
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            } else {
+                brush.SetColor(&color_hex(tone.signal_rgb(), 1.0));
+                rt.FillRectangle(
+                    &D2D_RECT_F {
+                        left: meta_rect.l + 11.0,
+                        top: dot_y,
+                        right: meta_rect.l + 17.0,
+                        bottom: dot_y + 6.0,
+                    },
+                    brush,
+                );
+                brush.SetColor(&color_hex(tone.signal_text_rgb(), 1.0));
+                rt.DrawText(
+                    &code_w,
+                    &self.fmt_mono_code,
+                    &D2D_RECT_F {
+                        left: meta_rect.l + 22.0,
+                        top: meta_rect.t,
+                        right: bay_rect.l - 48.0,
+                        bottom: meta_rect.b,
+                    },
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+                brush.SetColor(&color_hex(COL_META, 1.0));
+                rt.DrawText(
+                    &rel_w,
+                    &self.fmt_time,
+                    &D2D_RECT_F {
+                        left: bay_rect.l - 48.0,
+                        top: meta_rect.t,
+                        right: bay_rect.l - 4.0,
+                        bottom: meta_rect.b,
+                    },
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+
+            // Body area
+            let body_top = meta_rect.b;
+            let actions_top = rect.b - PEEK_PROGRESS_H - PEEK_ACTIONS_H;
+            let body_rect = RectF::new(rect.l, body_top, rect.r, actions_top);
+            self.peek_body_hit = to_hit(body_rect);
+
+            let body_retract = anim_progress(self.peek_body_retract_start, 0.0, 110.0, now);
+            let br_clip = body_retract.map(|p| clip_rect_for_retract(body_rect, self.config.dock_edge, p));
+            if let Some(bc) = br_clip {
+                rt.PushAxisAlignedClip(&bc.to_d2d(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            }
+
+            let content_pad_l = if is_left { 7.0 } else { 10.0 };
+            let content_pad_r = if is_left { 10.0 } else { 7.0 };
+            let content_rect = RectF::new(
+                body_rect.l + content_pad_l,
+                body_rect.t + 5.0,
+                body_rect.r - content_pad_r,
+                body_rect.b - 6.0,
+            );
+            let (wx_off, wy_op) = if let Some(wp) = wake_body {
+                let e = EASE_OP.eval(wp);
+                let dx = if self.fx_side == FxSide::Left { -22.0 } else { 22.0 } * (1.0 - e);
+                (dx, e)
+            } else {
+                (0.0, 1.0)
+            };
+            let text_box = content_rect.inset(6.0, 4.0).offset(wx_off, 0.0);
+
+            if let Some((tl, th)) = self.make_layout(&item.title, &self.fmt_peek_title, text_box.w(), 38.0) {
+                brush.SetColor(&color_hex(COL_TEXT, wy_op));
+                rt.DrawTextLayout(
+                    D2D_POINT_2F { x: text_box.l, y: text_box.t },
+                    &tl,
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                );
+                let ty_end = text_box.t + th.clamp(17.0, 38.0) + 4.0;
+                if !item.body.is_empty() {
+                    if item.kind == NotifKind::Approval {
+                        let strip_h = (text_box.b - ty_end).max(16.0);
+                        let strip_r = RectF::new(text_box.l, ty_end, text_box.r, ty_end + strip_h);
+                        brush.SetColor(&color_hex(COL_INK, 0.06 * wy_op));
+                        rt.FillRectangle(&strip_r.to_d2d(), brush);
+                        brush.SetColor(&color_hex(0x202428, wy_op));
+                        let bar = if is_left {
+                            RectF::new(strip_r.r - 2.0, strip_r.t, strip_r.r, strip_r.b)
+                        } else {
+                            RectF::new(strip_r.l, strip_r.t, strip_r.l + 2.0, strip_r.b)
+                        };
+                        rt.FillRectangle(&bar.to_d2d(), brush);
+                        if let Some((bl, _)) = self.make_layout(
+                            &item.body,
+                            &self.fmt_cmd_strip,
+                            (strip_r.w() - 12.0).max(40.0),
+                            (strip_r.h() - 4.0).max(12.0),
+                        ) {
+                            brush.SetColor(&color_hex(0x283037, wy_op));
+                            rt.DrawTextLayout(
+                                D2D_POINT_2F {
+                                    x: strip_r.l + 6.0,
+                                    y: strip_r.t + 3.0,
+                                },
+                                &bl,
+                                brush,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            );
+                        }
+                    } else if let Some((bl, _)) = self.make_layout(
+                        &item.body,
+                        &self.fmt_peek_body,
+                        text_box.w(),
+                        (text_box.b - ty_end).max(14.0),
+                    ) {
+                        brush.SetColor(&color_hex(COL_BODY, wy_op));
+                        rt.DrawTextLayout(
+                            D2D_POINT_2F { x: text_box.l, y: ty_end },
+                            &bl,
+                            brush,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        );
+                    }
+                }
+            }
+
+            // 7x7px 4-corner hover reticles strictly inside .peek-body-content
+            if self.peek_body_hover_t > 0.01 {
+                let re = EASE_EMPH.eval(self.peek_body_hover_t);
+                draw_reticles_4corner(
+                    rt,
+                    brush,
+                    content_rect,
+                    7.0,
+                    1.5,
+                    lerp(0.92, 1.0, re),
+                    0.9 * re,
+                    COL_INK,
+                );
+                // Hover chip: ↵ Ctrl+K
+                let chip_w = 56.0;
+                let chip = if is_left {
+                    RectF::new(body_rect.l + 8.0, body_rect.b - 21.0, body_rect.l + 8.0 + chip_w, body_rect.b - 6.0)
+                } else {
+                    RectF::new(body_rect.r - 8.0 - chip_w, body_rect.b - 21.0, body_rect.r - 8.0, body_rect.b - 6.0)
+                };
+                brush.SetColor(&color_hex(COL_PAPER, re));
+                rt.FillRectangle(&chip.to_d2d(), brush);
+                brush.SetColor(&color_hex(COL_HAIRLINE, re));
+                rt.DrawRectangle(&chip.to_d2d(), brush, 1.0, None);
+                let hw: Vec<u16> = "↵ Ctrl+K".encode_utf16().collect();
+                brush.SetColor(&color_hex(tone.signal_text_rgb(), re));
+                rt.DrawText(
+                    &hw,
+                    &self.fmt_mono_kicker_c,
+                    &chip.to_d2d(),
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+            if let Some(sp) = anim_progress(self.peek_body_sheen, 0.0, 420.0, now) {
+                draw_sheen_105(rt, body_rect, sp, 0.6);
+            }
+            if br_clip.is_some() {
+                rt.PopAxisAlignedClip();
+            }
+
+            // Actions bar (28px)
+            let act_rect = RectF::new(rect.l, actions_top, rect.r, actions_top + PEEK_ACTIONS_H);
+            brush.SetColor(&color_hex(COL_RECESSED, 1.0));
+            rt.FillRectangle(&act_rect.to_d2d(), brush);
+            brush.SetColor(&color_hex(COL_HAIRLINE_SOFT, 1.0));
+            rt.FillRectangle(
+                &D2D_RECT_F {
+                    left: act_rect.l,
+                    top: act_rect.t,
+                    right: act_rect.r,
+                    bottom: act_rect.t + 1.0,
+                },
+                brush,
+            );
+
+            let exp_label = format!("展开全部 ({}) ▸", items.len());
+            let (read_btn_r, exp_btn_r) = if is_left {
+                (
+                    RectF::new(act_rect.r - 64.0, act_rect.t + 4.0, act_rect.r - 11.0, act_rect.b - 4.0),
+                    RectF::new(act_rect.l + 8.0, act_rect.t + 4.0, act_rect.l + 114.0, act_rect.b - 4.0),
+                )
+            } else {
+                (
+                    RectF::new(act_rect.l + 11.0, act_rect.t + 4.0, act_rect.l + 64.0, act_rect.b - 4.0),
+                    RectF::new(act_rect.r - 114.0, act_rect.t + 4.0, act_rect.r - 8.0, act_rect.b - 4.0),
+                )
+            };
+            self.peek_read_hit = to_hit(read_btn_r);
+            self.peek_expand_hit = to_hit(exp_btn_r);
+
+            let read_hov = self.pointer_inside_shell && self.peek_read_hit.contains(self.hover_x, self.hover_y);
+            if read_hov {
+                brush.SetColor(&color_hex(COL_INK, 1.0));
+                rt.FillRectangle(&read_btn_r.to_d2d(), brush);
+            }
+            let rbw: Vec<u16> = "✓ 已读".encode_utf16().collect();
+            brush.SetColor(&color_hex(if read_hov { COL_PAPER } else { COL_TEXT }, 1.0));
+            rt.DrawText(
+                &rbw,
+                &self.fmt_mono_btn,
+                &read_btn_r.to_d2d(),
+                brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+
+            let exp_hov = self.pointer_inside_shell && self.peek_expand_hit.contains(self.hover_x, self.hover_y);
+            if exp_hov {
+                brush.SetColor(&color_hex(COL_INK, 1.0));
+                rt.FillRectangle(&exp_btn_r.to_d2d(), brush);
+            }
+            let ebw: Vec<u16> = exp_label.encode_utf16().collect();
+            brush.SetColor(&color_hex(if exp_hov { COL_YELLOW } else { tone.signal_text_rgb() }, 1.0));
+            rt.DrawText(
+                &ebw,
+                &self.fmt_mono_btn,
+                &exp_btn_r.to_d2d(),
+                brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+
+            // Overlay confirmation ribbon on peek actions bar
+            if let Some(rib) = &self.peek_ribbon {
+                let p = if self.reduced_motion {
+                    1.0
+                } else {
+                    (now.saturating_duration_since(rib.start).as_secs_f32() * 1000.0 / 220.0)
+                        .clamp(0.0, 1.0)
+                };
+                let rfmt = if is_left { &self.fmt_ribbon_r } else { &self.fmt_ribbon };
+                draw_jump_ribbon(factory, rt, brush, rfmt, act_rect, p, is_left, &rib.text, rib.text_rgb);
+            }
+
+            // 4px segmented progress track
+            let prog_rect = RectF::new(rect.l, rect.b - PEEK_PROGRESS_H, rect.r, rect.b);
+            let pw_clip = wake_prog.map(|p| clip_rect_for_wipe(prog_rect, if self.fx_side == FxSide::Left { DockEdge::Left } else { DockEdge::Right }, p));
+            if let Some(pw) = pw_clip {
+                rt.PushAxisAlignedClip(&pw.to_d2d(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            }
+            brush.SetColor(&color_hex(COL_INK, 0.16));
+            rt.FillRectangle(&prog_rect.to_d2d(), brush);
+            let ratio = if !self.config.peek_auto_hide {
+                1.0
+            } else {
+                (self.peek_remaining_ms / PEEK_DURATION_MS).clamp(0.0, 1.0)
+            };
+            let fill_w = prog_rect.w() * ratio;
+            let fill_rect = if is_left {
+                RectF::new(prog_rect.r - fill_w, prog_rect.t, prog_rect.r, prog_rect.b)
+            } else {
+                RectF::new(prog_rect.l, prog_rect.t, prog_rect.l + fill_w, prog_rect.b)
+            };
+            let fill_rgb = if is_hold || is_locked {
+                COL_YELLOW
+            } else {
+                tone.signal_rgb()
+            };
+            brush.SetColor(&color_hex(fill_rgb, 1.0));
+            rt.FillRectangle(&fill_rect.to_d2d(), brush);
+
+            // Segmented dividers (16px solid, 2px dark gap)
+            brush.SetColor(&color_hex(COL_INK, 0.48));
+            let mut sx = prog_rect.l + 16.0;
+            while sx < prog_rect.r {
+                rt.FillRectangle(
+                    &D2D_RECT_F {
+                        left: sx,
+                        top: prog_rect.t,
+                        right: (sx + 2.0).min(prog_rect.r),
+                        bottom: prog_rect.b,
+                    },
+                    brush,
+                );
+                sx += 18.0;
+            }
+            if pw_clip.is_some() {
+                rt.PopAxisAlignedClip();
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_expanded_view(
+        &mut self,
+        factory: &ID2D1Factory,
+        rt: &ID2D1DCRenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        rect: RectF,
+        shell_rect: RectF,
+        items: &[NotifItem],
+        tone: ShellTone,
+        now: Instant,
+    ) {
+        let is_left = self.config.dock_edge == DockEdge::Left;
+        let is_bottom = self.config.dock_edge == DockEdge::Bottom;
+        let to_hit = |r: RectF| r.offset(-shell_rect.l, -shell_rect.t);
+
+        // Layout order reversed on Bottom dock so header stays bolted to taskbar edge!
+        let (header_r, list_wrap_r, toolbar_r, footer_r) = if is_bottom {
+            let f = RectF::new(rect.l, rect.t, rect.r, rect.t + EXP_FOOTER_H);
+            let t = RectF::new(rect.l, f.b, rect.r, f.b + EXP_TOOLBAR_H);
+            let h = RectF::new(rect.l, rect.b - EXP_HEADER_H, rect.r, rect.b);
+            let l = RectF::new(rect.l, t.b, rect.r, h.t);
+            (h, l, t, f)
+        } else {
+            let h = RectF::new(rect.l, rect.t, rect.r, rect.t + EXP_HEADER_H);
+            let f = RectF::new(rect.l, rect.b - EXP_FOOTER_H, rect.r, rect.b);
+            let t = RectF::new(rect.l, f.t - EXP_TOOLBAR_H, rect.r, f.t);
+            let l = RectF::new(rect.l, h.b, rect.r, t.t);
+            (h, l, t, f)
+        };
+
+        self.exp_header_hit = to_hit(header_r);
+        let fx_edge = if self.fx_side == FxSide::Left {
+            DockEdge::Left
+        } else {
+            DockEdge::Right
+        };
+        let wake_bay = anim_progress(self.wake_start, 100.0, 280.0, now);
+        let wake_title = anim_progress(self.wake_start, 130.0, 340.0, now);
+        let wake_toolbar = anim_progress(self.wake_start, 110.0, 320.0, now);
+        let wake_footer = anim_progress(self.wake_start, 130.0, 340.0, now);
+
+        unsafe {
+            // === Band 1: Whole-Header Collapse Trigger (48px) ===
+            let hh = EASE_EMPH.eval(self.exp_header_hover_t);
+            let header_bg = if tone == ShellTone::Caution {
+                lerp_rgb(COL_PAPER_CAUTION, 0xFFF4BE, hh)
+            } else {
+                lerp_rgb(COL_PAPER, 0xFAFBF8, hh)
+            };
+            brush.SetColor(&color_hex(header_bg, 1.0));
+            rt.FillRectangle(&header_r.to_d2d(), brush);
+
+            // Widening left/right semantic rail (4px -> 7px on hover)
+            let rail_w = lerp(4.0, 7.0, hh);
+            let rail_r = if is_left {
+                RectF::new(header_r.r - rail_w, header_r.t, header_r.r, header_r.b)
+            } else {
+                RectF::new(header_r.l, header_r.t, header_r.l + rail_w, header_r.b)
+            };
+            brush.SetColor(&color_hex(tone.signal_rgb(), 1.0));
+            rt.FillRectangle(&rail_r.to_d2d(), brush);
+
+            // Title wrap
+            let bay_w = 112.0;
+            let title_wrap_r = if is_left {
+                RectF::new(header_r.l + bay_w, header_r.t, header_r.r - rail_w, header_r.b)
+            } else {
+                RectF::new(header_r.l + rail_w, header_r.t, header_r.r - bay_w, header_r.b)
+            };
+            if let Some(sp) = anim_progress(self.exp_header_sheen, 0.0, 420.0, now) {
+                draw_sheen_105(rt, title_wrap_r, sp, 0.65);
+            }
+
+            let (twx, twop) = if let Some(wp) = wake_title {
+                let e = EASE_OP.eval(wp);
+                let dx = if self.fx_side == FxSide::Left { -22.0 } else { 22.0 } * (1.0 - e);
+                (dx, e)
+            } else {
+                (0.0, 1.0)
+            };
+            let title_shift_x = if is_left { -hh * 2.0 } else { hh * 2.0 };
+            let inner_l = title_wrap_r.l + if is_left { 9.0 } else { 10.0 } + twx;
+            let inner_r = title_wrap_r.r - if is_left { 10.0 } else { 9.0 } + twx;
+
+            // Kicker row: PATS // NOTIF + inline collapse cue (收起 ›)
+            let kicker_y = title_wrap_r.t + 7.0;
+            let kicker_b = kicker_y + 15.0;
+            let cue_w = lerp(14.0, 44.0, hh);
+            let cue_r = if is_left {
+                RectF::new(inner_l, kicker_y, inner_l + cue_w, kicker_b)
+            } else {
+                RectF::new(inner_r - cue_w, kicker_y, inner_r, kicker_b)
+            };
+            if hh > 0.05 {
+                let cue_geo = create_single_chamfer_geo(
+                    factory,
+                    cue_r,
+                    if is_left { ChamferCorner::TopLeft } else { ChamferCorner::TopRight },
+                    4.0,
+                );
+                if let Some(cg) = cue_geo {
+                    brush.SetColor(&color_hex(COL_INK, hh));
+                    rt.FillGeometry(&cg, brush, None);
+                }
+            }
+            let cue_txt = if hh > 0.45 {
+                if is_left {
+                    format!("{} 收起", self.config.dock_edge.close_chevron())
+                } else {
+                    format!("收起 {}", self.config.dock_edge.close_chevron())
+                }
+            } else {
+                self.config.dock_edge.close_chevron().to_string()
+            };
+            let ctw: Vec<u16> = cue_txt.encode_utf16().collect();
+            brush.SetColor(&color_hex(
+                if hh > 0.45 { tone.signal_rgb() } else { COL_META },
+                lerp(0.58, 1.0, hh) * twop,
+            ));
+            rt.DrawText(
+                &ctw,
+                &self.fmt_mono_kicker_c,
+                &cue_r.to_d2d(),
+                brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+
+            let dot_y = kicker_y + 4.5;
+            if is_left {
+                brush.SetColor(&color_hex(tone.signal_rgb(), twop));
+                rt.FillRectangle(
+                    &D2D_RECT_F {
+                        left: inner_r - 6.0,
+                        top: dot_y,
+                        right: inner_r,
+                        bottom: dot_y + 6.0,
+                    },
+                    brush,
+                );
+                let kw: Vec<u16> = "PATS // NOTIF".encode_utf16().collect();
+                brush.SetColor(&color_hex(COL_META, twop));
+                rt.DrawText(
+                    &kw,
+                    &self.fmt_mono_kicker_r,
+                    &D2D_RECT_F {
+                        left: cue_r.r + 3.0,
+                        top: kicker_y,
+                        right: inner_r - 11.0,
+                        bottom: kicker_b,
+                    },
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            } else {
+                brush.SetColor(&color_hex(tone.signal_rgb(), twop));
+                rt.FillRectangle(
+                    &D2D_RECT_F {
+                        left: inner_l,
+                        top: dot_y,
+                        right: inner_l + 6.0,
+                        bottom: dot_y + 6.0,
+                    },
+                    brush,
+                );
+                let kw: Vec<u16> = "PATS // NOTIF".encode_utf16().collect();
+                brush.SetColor(&color_hex(COL_META, twop));
+                rt.DrawText(
+                    &kw,
+                    &self.fmt_mono_kicker,
+                    &D2D_RECT_F {
+                        left: inner_l + 11.0,
+                        top: kicker_y,
+                        right: cue_r.l - 3.0,
+                        bottom: kicker_b,
+                    },
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+
+            // Panel command serif title: 反重力通知
+            let ptitle: Vec<u16> = "反重力通知".encode_utf16().collect();
+            let _ = if is_left {
+                self.fmt_command_title.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)
+            } else {
+                self.fmt_command_title.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)
+            };
+            brush.SetColor(&color_hex(COL_TEXT, twop));
+            rt.DrawText(
+                &ptitle,
+                &self.fmt_command_title,
+                &D2D_RECT_F {
+                    left: inner_l + title_shift_x,
+                    top: kicker_b + 1.0,
+                    right: inner_r + title_shift_x,
+                    bottom: header_r.b - 6.0,
+                },
+                brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+
+            // Slanted dark graphite counter bay (112px): draw hazard first, then opaque metric trapezoid on top (0 ID2D1Layer)
+            let bay_r = if is_left {
+                RectF::new(header_r.l, header_r.t, header_r.l + bay_w, header_r.b)
+            } else {
+                RectF::new(header_r.r - bay_w, header_r.t, header_r.r, header_r.b)
+            };
+            let bay_wipe = wake_bay.map(|p| clip_rect_for_wipe(bay_r, fx_edge, p));
+            if let Some(bwc) = bay_wipe {
+                rt.PushAxisAlignedClip(&bwc.to_d2d(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            }
+            let hz_rect = if is_left {
+                RectF::new(bay_r.l, bay_r.t, bay_r.l + 34.0, bay_r.b)
+            } else {
+                RectF::new(bay_r.r - 34.0, bay_r.t, bay_r.r, bay_r.b)
+            };
+            draw_hazard_stripes(factory, rt, brush, hz_rect, tone, is_left);
+
+            let bay_pts = if is_left {
+                [
+                    D2D_POINT_2F { x: bay_r.l + 20.0, y: bay_r.t },
+                    D2D_POINT_2F { x: bay_r.r - 14.0, y: bay_r.t },
+                    D2D_POINT_2F { x: bay_r.r, y: bay_r.b },
+                    D2D_POINT_2F { x: bay_r.l + 34.0, y: bay_r.b },
+                ]
+            } else {
+                [
+                    D2D_POINT_2F { x: bay_r.l + 14.0, y: bay_r.t },
+                    D2D_POINT_2F { x: bay_r.r - 20.0, y: bay_r.t },
+                    D2D_POINT_2F { x: bay_r.r - 34.0, y: bay_r.b },
+                    D2D_POINT_2F { x: bay_r.l, y: bay_r.b },
+                ]
+            };
+            if let Some(bgeo) = create_polygon_geo(factory, &bay_pts) {
+                let bay_bg = lerp_rgb(COL_GRAPHITE, 0x252B33, hh);
+                brush.SetColor(&color_hex(bay_bg, 1.0));
+                rt.FillGeometry(&bgeo, brush, None);
+            }
+
+            let unread_val = if let Some(ca) = self.count_anim {
+                ca.value(now).round().max(0.0) as usize
+            } else {
+                items.iter().filter(|i| !i.read).count()
+            };
+            let num_str = format!("{:02}", unread_val.min(99));
+            let num_rgb = if tone == ShellTone::Standby {
+                0xDCE2E8
+            } else {
+                tone.signal_rgb()
+            };
+            let (lbl_txt, lbl_rgb) = match tone {
+                ShellTone::Caution => ("CAUTION", COL_YELLOW),
+                ShellTone::Unread => ("UNREAD", COL_BLUE_BRIGHT),
+                ShellTone::Standby => ("STANDBY", 0xB4BEC6),
+            };
+            let metric_r = if is_left {
+                RectF::new(bay_r.l + 36.0, bay_r.t + 6.0, bay_r.r - 16.0, bay_r.b - 6.0)
+            } else {
+                RectF::new(bay_r.l + 18.0, bay_r.t + 6.0, bay_r.r - 36.0, bay_r.b - 6.0)
+            };
+            let _ = if is_left {
+                self.fmt_bay_num.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)
+            } else {
+                self.fmt_bay_num.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)
+            };
+            let _ = if is_left {
+                self.fmt_bay_label.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)
+            } else {
+                self.fmt_bay_label.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)
+            };
+            let nw: Vec<u16> = num_str.encode_utf16().collect();
+            brush.SetColor(&color_hex(num_rgb, 1.0));
+            rt.DrawText(
+                &nw,
+                &self.fmt_bay_num,
+                &D2D_RECT_F {
+                    left: metric_r.l,
+                    top: metric_r.t,
+                    right: metric_r.r,
+                    bottom: metric_r.t + 22.0,
+                },
+                brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+            let lw: Vec<u16> = lbl_txt.encode_utf16().collect();
+            brush.SetColor(&color_hex(lbl_rgb, 1.0));
+            rt.DrawText(
+                &lw,
+                &self.fmt_bay_label,
+                &D2D_RECT_F {
+                    left: metric_r.l,
+                    top: metric_r.t + 23.0,
+                    right: metric_r.r,
+                    bottom: metric_r.b,
+                },
+                brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+
+            if bay_wipe.is_some() {
+                rt.PopAxisAlignedClip();
+            }
+
+            // Header hairline divider & hover signal bar
+            let hdiv_y = if is_bottom { header_r.t } else { header_r.b - 1.0 };
+            brush.SetColor(&color_hex(COL_HAIRLINE, 1.0));
+            rt.FillRectangle(
+                &D2D_RECT_F {
+                    left: header_r.l,
+                    top: hdiv_y,
+                    right: header_r.r,
+                    bottom: hdiv_y + 1.0,
+                },
+                brush,
+            );
+            if hh > 0.01 {
+                let bw = header_r.w() * hh;
+                let bl = if is_left { header_r.r - bw } else { header_r.l };
+                let bar_y = if is_bottom { header_r.t } else { header_r.b - 2.5 };
+                brush.SetColor(&color_hex(tone.signal_rgb(), 1.0));
+                rt.FillRectangle(
+                    &D2D_RECT_F {
+                        left: bl,
+                        top: bar_y,
+                        right: bl + bw,
+                        bottom: bar_y + 2.5,
+                    },
+                    brush,
+                );
+            }
+
+            // === Band 3: Scrollable Card List + fixed PATS watermark ===
+            brush.SetColor(&color_hex(COL_CANVAS, 1.0));
+            rt.FillRectangle(&list_wrap_r.to_d2d(), brush);
+            draw_grid_bg(rt, brush, list_wrap_r, 20.0);
+
+            // Faint fixed PATS watermark
+            let wm_rect = if is_left {
+                RectF::new(list_wrap_r.l + 6.0, list_wrap_r.b - 48.0, list_wrap_r.l + 140.0, list_wrap_r.b + 4.0)
+            } else {
+                RectF::new(list_wrap_r.r - 140.0, list_wrap_r.b - 48.0, list_wrap_r.r - 6.0, list_wrap_r.b + 4.0)
+            };
+            let _ = if is_left {
+                self.fmt_watermark.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)
+            } else {
+                self.fmt_watermark.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)
+            };
+            let wmw: Vec<u16> = "PATS".encode_utf16().collect();
+            brush.SetColor(&color_hex(COL_INK, 0.035));
+            rt.DrawText(
+                &wmw,
+                &self.fmt_watermark,
+                &wm_rect.to_d2d(),
+                brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+
+            // Optional copy toast strip
+            let mut eff_list_r = list_wrap_r;
+            if let Some(toast) = &self.toast_text {
+                let tr = RectF::new(list_wrap_r.l, list_wrap_r.t, list_wrap_r.r, list_wrap_r.t + 22.0);
+                brush.SetColor(&color_hex(0xE6F4EA, 1.0));
+                rt.FillRectangle(&tr.to_d2d(), brush);
+                brush.SetColor(&color_hex(COL_GREEN, 1.0));
+                rt.FillRectangle(
+                    &D2D_RECT_F {
+                        left: tr.l,
+                        top: tr.b - 1.0,
+                        right: tr.r,
+                        bottom: tr.b,
+                    },
+                    brush,
+                );
+                let tw: Vec<u16> = toast.encode_utf16().collect();
+                brush.SetColor(&color_hex(0x15803D, 1.0));
+                rt.DrawText(
+                    &tw,
+                    &self.fmt_toast,
+                    &tr.to_d2d(),
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+                eff_list_r.t += 22.0;
+            }
+
+            // Axis-aligned clip enforces overflow-x: hidden!
+            rt.PushAxisAlignedClip(&eff_list_r.to_d2d(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+            let card_w = (eff_list_r.w() - EXP_LIST_PAD * 2.0).max(120.0);
+            let card_x = eff_list_r.l + EXP_LIST_PAD;
+            let text_w = (card_w - 31.0).max(80.0); // 1+11+8+1+...
+            let width_key = text_w.round() as i32;
+            let now_secs = Utc::now().timestamp();
+
+            // Populate/reuse cached DirectWrite card layouts & heights (eliminates per-frame text shaping!)
+            let mut built_h: Vec<f32> = Vec::with_capacity(items.len());
+            let mut total_content_h = EXP_LIST_PAD * 2.0;
+            for item in items {
+                let needs_rebuild = match self.card_layout_cache.get(&item.key) {
+                    Some(c) => {
+                        c.width_key != width_key
+                            || c.kind != item.kind
+                            || c.title != item.title
+                            || c.body != item.body
+                    }
+                    None => true,
+                };
+                if needs_rebuild {
+                    let is_appr = item.kind == NotifKind::Approval;
+                    let title_layout = self
+                        .make_layout(&item.title, &self.fmt_card_title, text_w, 18.0)
+                        .map(|(l, _)| l);
+                    let (body_layout, body_h) = if item.body.is_empty() {
+                        (None, 0.0f32)
+                    } else if is_appr {
+                        match self.make_layout(
+                            &item.body,
+                            &self.fmt_cmd_strip,
+                            (text_w - 14.0).max(40.0),
+                            30.0,
+                        ) {
+                            Some((l, h)) => (Some(l), h.clamp(14.0, 30.0) + 6.0),
+                            None => (None, 20.0),
+                        }
+                    } else {
+                        match self.make_layout(&item.body, &self.fmt_card_body, text_w, 30.0) {
+                            Some((l, h)) => (Some(l), h.clamp(14.0, 30.0)),
+                            None => (None, 15.0),
+                        }
+                    };
+                    let base_height =
+                        (28.0 + 19.0 + if body_h > 0.0 { 3.0 + body_h } else { 0.0 } + 30.0)
+                            .clamp(78.0, 128.0);
+                    self.card_layout_cache.insert(
+                        item.key.clone(),
+                        CachedCardLayout {
+                            width_key,
+                            kind: item.kind,
+                            title: item.title.clone(),
+                            body: item.body.clone(),
+                            base_height,
+                            title_layout,
+                            body_layout,
+                        },
+                    );
+                }
+                let base_h = self
+                    .card_layout_cache
+                    .get(&item.key)
+                    .map(|c| c.base_height)
+                    .unwrap_or(88.0);
+                let anim = self.card_anims.get(&item.key);
+                let eff_h = match anim.map(|a| a.dismiss_phase) {
+                    Some(DismissPhase::CollapseGap(s, orig_h)) => {
+                        let p = (now.saturating_duration_since(s).as_secs_f32() * 1000.0 / 155.0)
+                            .clamp(0.0, 1.0);
+                        orig_h * (1.0 - EASE_OP.eval(p))
+                    }
+                    _ => base_h,
+                };
+                built_h.push(eff_h);
+                total_content_h += eff_h + CARD_GAP;
+            }
+            if !items.is_empty() {
+                total_content_h -= CARD_GAP;
+            } else {
+                total_content_h = 0.0;
+            }
+
+            let raw_max = total_content_h - eff_list_r.h();
+            self.max_scroll_y = if raw_max.is_finite() { raw_max.max(0.0) } else { 0.0 };
+            self.scroll_target_y = self.scroll_target_y.clamp(0.0, self.max_scroll_y);
+            self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
+
+            let mut new_card_hits = Vec::with_capacity(items.len());
+            if items.is_empty() {
+                let empty_w = (eff_list_r.w() - 16.0).max(120.0);
+                let empty_h = 68.0;
+                let ey = eff_list_r.t + (eff_list_r.h() - empty_h) * 0.5;
+                let er = RectF::new(eff_list_r.l + 8.0, ey, eff_list_r.l + 8.0 + empty_w, ey + empty_h);
+                brush.SetColor(&color_hex(COL_PAPER, 0.80));
+                rt.FillRectangle(&er.to_d2d(), brush);
+                brush.SetColor(&color_hex(COL_HAIRLINE, 1.0));
+                draw_dashed_rect(rt, brush, er, 4.0, 3.0);
+                let e1: Vec<u16> = "STANDBY // 暂无通知".encode_utf16().collect();
+                brush.SetColor(&color_hex(COL_META, 1.0));
+                rt.DrawText(
+                    &e1,
+                    &self.fmt_empty_code,
+                    &D2D_RECT_F {
+                        left: er.l + 8.0,
+                        top: er.t + 16.0,
+                        right: er.r - 8.0,
+                        bottom: er.t + 34.0,
+                    },
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+                let e2: Vec<u16> = "等待 Antigravity 通知到达".encode_utf16().collect();
+                brush.SetColor(&color_hex(COL_READ_TEXT, 1.0));
+                rt.DrawText(
+                    &e2,
+                    &self.fmt_empty_sub,
+                    &D2D_RECT_F {
+                        left: er.l + 8.0,
+                        top: er.t + 34.0,
+                        right: er.r - 8.0,
+                        bottom: er.t + 54.0,
+                    },
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            } else {
+                let mut cursor_y = if is_bottom {
+                    eff_list_r.b - EXP_LIST_PAD + self.scroll_y
+                } else {
+                    eff_list_r.t + EXP_LIST_PAD - self.scroll_y
+                };
+
+                for (idx, item) in items.iter().enumerate() {
+                    let ch = built_h[idx];
+                    let card_top = if is_bottom { cursor_y - ch } else { cursor_y };
+                    let card_bot = card_top + ch;
+                    if is_bottom {
+                        cursor_y -= ch + CARD_GAP;
+                    } else {
+                        cursor_y += ch + CARD_GAP;
+                    }
+                    if card_bot < eff_list_r.t - 4.0 || card_top > eff_list_r.b + 4.0 || ch <= 1.0 {
+                        continue;
+                    }
+
+                    let anim = self.card_anims.get(&item.key).cloned().unwrap_or_else(|| CardAnimState::new(item.read));
+                    let read_t = anim.read_t;
+                    let hov_e = EASE_EMPH.eval(anim.hover_t);
+
+                    // Entrance / dismiss / jump-recession transforms
+                    let mut tx = 0.0f32;
+                    let mut ty = 0.0f32;
+                    let mut op = 1.0f32;
+                    if let Some(p) = anim_progress(anim.stagger_start, anim.stagger_delay_ms, 380.0, now) {
+                        let e = EASE_OP.eval(p);
+                        let dir = if self.fx_side == FxSide::Left { -22.0 } else { 22.0 };
+                        tx += dir * (1.0 - e);
+                        op *= (p / 0.55).clamp(0.0, 1.0);
+                    }
+                    if let Some(p) = anim_progress(anim.slot_reveal_start, 0.0, 400.0, now) {
+                        let e = EASE_OP.eval(p);
+                        let dir = if self.fx_side == FxSide::Left { -24.0 } else { 24.0 };
+                        tx += dir * (1.0 - e);
+                        op *= (p / 0.55).clamp(0.0, 1.0);
+                    }
+                    match anim.dismiss_phase {
+                        DismissPhase::SlideOut(s) => {
+                            let p = (now.saturating_duration_since(s).as_secs_f32() * 1000.0 / 150.0)
+                                .clamp(0.0, 1.0);
+                            let e = EASE_STANDARD.eval(p);
+                            match self.config.dock_edge {
+                                DockEdge::Right => tx += 26.0 * e,
+                                DockEdge::Left => tx -= 26.0 * e,
+                                DockEdge::Top => ty -= 18.0 * e,
+                                DockEdge::Bottom => ty += 18.0 * e,
+                            }
+                            op *= 1.0 - e;
+                        }
+                        DismissPhase::CollapseGap(_, _) => op = 0.0,
+                        DismissPhase::None => {}
+                    }
+                    if self.list_is_jumping && !anim.jump_target {
+                        op *= 0.2;
+                        match self.config.dock_edge {
+                            DockEdge::Right => tx += 10.0,
+                            DockEdge::Left => tx -= 10.0,
+                            DockEdge::Top => ty -= 8.0,
+                            DockEdge::Bottom => ty += 8.0,
+                        }
+                    }
+
+                    // Hover nudge
+                    if !self.list_is_jumping && matches!(anim.dismiss_phase, DismissPhase::None) {
+                        match self.config.dock_edge {
+                            DockEdge::Right => tx -= hov_e * 2.0,
+                            DockEdge::Left => tx += hov_e * 2.0,
+                            DockEdge::Top | DockEdge::Bottom => ty -= hov_e * 2.0,
+                        }
+                    }
+
+                    let base_rect = RectF::new(card_x, card_top, card_x + card_w, card_bot);
+                    let card_rect = base_rect.offset(tx, ty);
+                    let retract_clip = anim_progress(anim.jump_retract_start, 0.0, 120.0, now)
+                        .map(|p| clip_rect_for_retract(card_rect, self.config.dock_edge, p));
+
+                    if let Some(rc) = retract_clip {
+                        rt.PushAxisAlignedClip(&rc.to_d2d(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    }
+
+                    let card_corner = if is_left {
+                        ChamferCorner::TopLeft
+                    } else {
+                        ChamferCorner::TopRight
+                    };
+
+                    // Unread hard 2px drop shadow (flattened on read)
+                    let sh_alpha = 0.14 * (1.0 - read_t) * op;
+                    if sh_alpha > 0.01 {
+                        let sh_r = card_rect.offset(if is_left { -2.0 } else { 2.0 }, 2.0);
+                        if let Some(sg) = create_single_chamfer_geo(factory, sh_r, card_corner, 10.0) {
+                            brush.SetColor(&color_hex(COL_INK, sh_alpha));
+                            rt.FillGeometry(&sg, brush, None);
+                        }
+                    }
+
+                    // Card border & background colors interpolated smoothly by read_t
+                    let is_approval = item.kind == NotifKind::Approval;
+                    let unread_border = if is_approval { COL_YELLOW_BORDER } else { 0x3E454C };
+                    let mut border_rgb = lerp_rgb(unread_border, 0xC2C7C2, read_t);
+                    if anim.jump_target {
+                        border_rgb = if is_approval { COL_YELLOW } else { COL_BLUE };
+                    } else if hov_e > 0.1 {
+                        border_rgb = lerp_rgb(border_rgb, lerp_rgb(COL_INK, 0x6E777E, read_t), hov_e);
+                    }
+                    let unread_bg = if is_approval { COL_PAPER_CAUTION } else { COL_PAPER_BRIGHT };
+                    let bg_rgb = lerp_rgb(unread_bg, COL_READ_BG, read_t);
+                    let rail_rgb = lerp_rgb(if is_approval { COL_YELLOW } else { COL_BLUE }, COL_GRAY, read_t);
+                    let code_rgb = lerp_rgb(if is_approval { COL_YELLOW_TEXT } else { COL_BLUE_PAPER }, COL_READ_TEXT, read_t);
+                    let title_rgb = lerp_rgb(COL_TEXT, COL_READ_TEXT, read_t);
+                    let body_rgb = lerp_rgb(COL_BODY, 0x717A80, read_t);
+
+                    if let Some(og) = create_single_chamfer_geo(factory, card_rect, card_corner, 10.0) {
+                        brush.SetColor(&color_hex(border_rgb, op));
+                        rt.FillGeometry(&og, brush, None);
+                    }
+                    let c_inner = card_rect.inset(1.0, 1.0);
+                    if let Some(ig) = create_single_chamfer_geo(factory, c_inner, card_corner, 9.4) {
+                        // Direct FillGeometry without per-card software ID2D1Layer!
+                        brush.SetColor(&color_hex(bg_rgb, op));
+                        rt.FillGeometry(&ig, brush, None);
+
+                        // 5px semantic rail (always on opposite edge of the top chamfer)
+                        let cr = if is_left {
+                            RectF::new(c_inner.r - 5.0, c_inner.t, c_inner.r, c_inner.b)
+                        } else {
+                            RectF::new(c_inner.l, c_inner.t, c_inner.l + 5.0, c_inner.b)
+                        };
+                        brush.SetColor(&color_hex(rail_rgb, op));
+                        rt.FillRectangle(&cr.to_d2d(), brush);
+
+                        let pl = if is_left { 8.0 } else { 11.0 };
+                        let pr = if is_left { 11.0 } else { 8.0 };
+                        let row_l = c_inner.l + pl;
+                        let row_r = c_inner.r - pr;
+
+                        // Top row: code + time + 17x17 close button
+                        let top_t = c_inner.t + 5.0;
+                        let top_b = top_t + 17.0;
+                        let dismiss_r = if is_left {
+                            RectF::new(row_l, top_t, row_l + 17.0, top_b)
+                        } else {
+                            RectF::new(row_r - 17.0, top_t, row_r, top_b)
+                        };
+                        let dismiss_hov = self.pointer_inside_shell
+                            && to_hit(dismiss_r).contains(self.hover_x, self.hover_y);
+                        if dismiss_hov {
+                            brush.SetColor(&color_hex(COL_INK, op));
+                            rt.FillRectangle(&dismiss_r.to_d2d(), brush);
+                        }
+                        let xw: Vec<u16> = "×".encode_utf16().collect();
+                        brush.SetColor(&color_hex(if dismiss_hov { COL_PAPER } else { COL_META }, op));
+                        rt.DrawText(
+                            &xw,
+                            &self.fmt_close,
+                            &dismiss_r.to_d2d(),
+                            brush,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+
+                        let code_str = if item.read {
+                            if is_approval { "READ // 待审批" } else { "READ // 已完成" }
+                        } else if is_approval {
+                            "CAUTION // 待审批"
+                        } else {
+                            "RI // 已完成"
+                        };
+                        let rel = format_relative_time(item.arrival_unix_secs, now_secs);
+                        let code_w: Vec<u16> = code_str.encode_utf16().collect();
+                        let rel_w: Vec<u16> = rel.encode_utf16().collect();
+                        if is_left {
+                            brush.SetColor(&color_hex(code_rgb, op));
+                            rt.DrawText(
+                                &code_w,
+                                &self.fmt_mono_code_r,
+                                &D2D_RECT_F {
+                                    left: dismiss_r.r + 48.0,
+                                    top: top_t,
+                                    right: row_r,
+                                    bottom: top_b,
+                                },
+                                brush,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                            brush.SetColor(&color_hex(COL_META, op));
+                            rt.DrawText(
+                                &rel_w,
+                                &self.fmt_time_l,
+                                &D2D_RECT_F {
+                                    left: dismiss_r.r + 4.0,
+                                    top: top_t,
+                                    right: dismiss_r.r + 48.0,
+                                    bottom: top_b,
+                                },
+                                brush,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                        } else {
+                            brush.SetColor(&color_hex(code_rgb, op));
+                            rt.DrawText(
+                                &code_w,
+                                &self.fmt_mono_code,
+                                &D2D_RECT_F {
+                                    left: row_l,
+                                    top: top_t,
+                                    right: dismiss_r.l - 48.0,
+                                    bottom: top_b,
+                                },
+                                brush,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                            brush.SetColor(&color_hex(COL_META, op));
+                            rt.DrawText(
+                                &rel_w,
+                                &self.fmt_time,
+                                &D2D_RECT_F {
+                                    left: dismiss_r.l - 48.0,
+                                    top: top_t,
+                                    right: dismiss_r.l - 4.0,
+                                    bottom: top_b,
+                                },
+                                brush,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                        }
+
+                        // Top row hairline divider
+                        brush.SetColor(&color_hex(COL_INK, 0.10 * op));
+                        rt.FillRectangle(
+                            &D2D_RECT_F {
+                                left: row_l,
+                                top: top_b + 3.0,
+                                right: row_r,
+                                bottom: top_b + 4.0,
+                            },
+                            brush,
+                        );
+
+                        // .card-main (title + body/cmd-strip + 7x7px 4-corner hover reticles strictly inside here!)
+                        let foot_top = c_inner.b - 24.0;
+                        let main_r = RectF::new(row_l, top_b + 7.0, row_r, foot_top - 3.0);
+                        let txt_r = main_r.inset(6.0, 4.0);
+                        let cached_layout = self.card_layout_cache.get(&item.key);
+                        if let Some(tl) = cached_layout.and_then(|c| c.title_layout.as_ref()) {
+                            brush.SetColor(&color_hex(title_rgb, op));
+                            rt.DrawTextLayout(
+                                D2D_POINT_2F { x: txt_r.l, y: txt_r.t },
+                                tl,
+                                brush,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            );
+                        }
+                        if !item.body.is_empty() {
+                            let by = txt_r.t + 19.0;
+                            let bh = (txt_r.b - by).max(14.0);
+                            if is_approval {
+                                let sr = RectF::new(txt_r.l, by, txt_r.r, by + bh);
+                                brush.SetColor(&color_hex(COL_INK, lerp(0.06, 0.04, read_t) * op));
+                                rt.FillRectangle(&sr.to_d2d(), brush);
+                                brush.SetColor(&color_hex(lerp_rgb(0x202428, COL_GRAY, read_t), op));
+                                let sb = if is_left {
+                                    RectF::new(sr.r - 2.0, sr.t, sr.r, sr.b)
+                                } else {
+                                    RectF::new(sr.l, sr.t, sr.l + 2.0, sr.b)
+                                };
+                                rt.FillRectangle(&sb.to_d2d(), brush);
+                                if let Some(bl) = cached_layout.and_then(|c| c.body_layout.as_ref()) {
+                                    brush.SetColor(&color_hex(lerp_rgb(0x283037, COL_READ_TEXT, read_t), op));
+                                    rt.DrawTextLayout(
+                                        D2D_POINT_2F { x: sr.l + 6.0, y: sr.t + 2.5 },
+                                        bl,
+                                        brush,
+                                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                    );
+                                }
+                            } else if let Some(bl) = cached_layout.and_then(|c| c.body_layout.as_ref()) {
+                                brush.SetColor(&color_hex(body_rgb, op));
+                                rt.DrawTextLayout(
+                                    D2D_POINT_2F { x: txt_r.l, y: by },
+                                    bl,
+                                    brush,
+                                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                );
+                            }
+                        }
+
+                        if hov_e > 0.01 || anim.jump_target {
+                            let rop = if anim.jump_target { 1.0 } else { 0.9 * hov_e } * op;
+                            let rscale = if anim.jump_target { 1.0 } else { lerp(0.92, 1.0, hov_e) };
+                            draw_reticles_4corner(rt, brush, main_r, 7.0, 1.5, rscale, rop, COL_INK);
+                        }
+
+                        // .card-foot: dashed top rule + micro ticks + CMD/LOG + ✓ 已读 / ↺ 未读
+                        let foot_r = RectF::new(row_l, foot_top, row_r, c_inner.b - 4.0);
+                        brush.SetColor(&color_hex(COL_INK, 0.16 * op));
+                        draw_dashed_hline(rt, brush, foot_r.l, foot_r.r, foot_r.t, 3.0, 2.0);
+                        let ticks_lbl = if is_approval { "CMD" } else { "LOG" };
+                        let toggle_lbl = if item.read { "↺ 未读" } else { "✓ 已读" };
+                        let toggle_r = if is_left {
+                            RectF::new(foot_r.l, foot_r.t + 3.0, foot_r.l + 48.0, foot_r.b)
+                        } else {
+                            RectF::new(foot_r.r - 48.0, foot_r.t + 3.0, foot_r.r, foot_r.b)
+                        };
+                        let toggle_hov = self.pointer_inside_shell
+                            && to_hit(toggle_r).contains(self.hover_x, self.hover_y);
+                        if toggle_hov {
+                            brush.SetColor(&color_hex(COL_INK, op));
+                            rt.FillRectangle(&toggle_r.to_d2d(), brush);
+                        }
+                        let tglw: Vec<u16> = toggle_lbl.encode_utf16().collect();
+                        brush.SetColor(&color_hex(if toggle_hov { COL_PAPER } else { COL_META }, op));
+                        rt.DrawText(
+                            &tglw,
+                            &self.fmt_mono_kicker_c,
+                            &toggle_r.to_d2d(),
+                            brush,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+
+                        let tick_y = (foot_r.t + foot_r.b) * 0.5;
+                        let tick_x = if is_left { foot_r.r - 15.0 } else { foot_r.l };
+                        brush.SetColor(&color_hex(0x667077, op));
+                        for i in 0..4 {
+                            rt.FillRectangle(
+                                &D2D_RECT_F {
+                                    left: tick_x + i as f32 * 4.0,
+                                    top: tick_y - 2.0,
+                                    right: tick_x + i as f32 * 4.0 + 1.0,
+                                    bottom: tick_y + 2.0,
+                                },
+                                brush,
+                            );
+                        }
+                        let klw: Vec<u16> = ticks_lbl.encode_utf16().collect();
+                        if is_left {
+                            rt.DrawText(
+                                &klw,
+                                &self.fmt_mono_kicker_r,
+                                &D2D_RECT_F {
+                                    left: toggle_r.r + 4.0,
+                                    top: foot_r.t + 3.0,
+                                    right: tick_x - 4.0,
+                                    bottom: foot_r.b,
+                                },
+                                brush,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                        } else {
+                            rt.DrawText(
+                                &klw,
+                                &self.fmt_mono_kicker,
+                                &D2D_RECT_F {
+                                    left: tick_x + 19.0,
+                                    top: foot_r.t + 3.0,
+                                    right: toggle_r.l - 4.0,
+                                    bottom: foot_r.b,
+                                },
+                                brush,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                        }
+
+                        // Card jump confirmation ribbon
+                        if anim.jump_target {
+                            if let Some(rib) = &self.peek_ribbon {
+                                let p = if self.reduced_motion {
+                                    1.0
+                                } else {
+                                    (now.saturating_duration_since(rib.start).as_secs_f32()
+                                        * 1000.0
+                                        / 220.0)
+                                        .clamp(0.0, 1.0)
+                                };
+                                let rfmt = if is_left { &self.fmt_ribbon_r } else { &self.fmt_ribbon };
+                                draw_jump_ribbon(
+                                    factory,
+                                    rt,
+                                    brush,
+                                    rfmt,
+                                    foot_r,
+                                    p,
+                                    is_left,
+                                    &rib.text,
+                                    rib.text_rgb,
+                                );
+                            }
+                        }
+
+                        // Sheen sweep (clipped to card chamfer using persistent aux_layer only when active!)
+                        if let Some(sp) = anim_progress(anim.sheen_start, 0.0, 420.0, now) {
+                            push_geo_layer(rt, &self.aux_layer, c_inner, &ig, 1.0);
+                            draw_sheen_105(rt, c_inner, sp, 0.56 * op);
+                            rt.PopLayer();
+                        }
+                        if hov_e > 0.01 {
+                            let bw = c_inner.w() * hov_e;
+                            let bl = if is_left { c_inner.r - bw } else { c_inner.l };
+                            brush.SetColor(&color_hex(rail_rgb, op));
+                            rt.FillRectangle(
+                                &D2D_RECT_F {
+                                    left: bl,
+                                    top: c_inner.b - 2.0,
+                                    right: bl + bw,
+                                    bottom: c_inner.b,
+                                },
+                                brush,
+                            );
+                        }
+
+                        let copy_text = if item.body.is_empty() {
+                            item.title.clone()
+                        } else {
+                            format!("{}\n{}", item.title, item.body)
+                        };
+                        new_card_hits.push(CardHit {
+                            key: item.key.clone(),
+                            kind: item.kind,
+                            body: item.body.clone(),
+                            arrival_unix_secs: item.arrival_unix_secs,
+                            conversation_hint: item.conversation_hint.clone(),
+                            copy_text,
+                            rect: to_hit(card_rect),
+                            dismiss_rect: to_hit(dismiss_r),
+                            toggle_read_rect: to_hit(toggle_r),
+                        });
+                    }
+
+                    if retract_clip.is_some() {
+                        rt.PopAxisAlignedClip();
+                    }
+                }
+            }
+
+            // Thin 4px vertical scrollbar thumb
+            if let Some((thumb_top, thumb_h)) = compute_scrollbar_thumb(
+                eff_list_r.t,
+                eff_list_r.h(),
+                total_content_h,
+                self.scroll_y,
+                self.max_scroll_y,
+            ) {
+                brush.SetColor(&color_hex(COL_TEXT, 0.28));
+                rt.FillRectangle(
+                    &D2D_RECT_F {
+                        left: eff_list_r.r - 4.0,
+                        top: thumb_top,
+                        right: eff_list_r.r,
+                        bottom: thumb_top + thumb_h,
+                    },
+                    brush,
+                );
+            }
+
+            rt.PopAxisAlignedClip(); // end list clip
+            self.card_hits = new_card_hits;
+
+            // === Band 2: Bottom Action Bar (30px, 4 chamfered buttons) ===
+            let tb_wipe = wake_toolbar.map(|p| clip_rect_for_wipe(toolbar_r, fx_edge, p));
+            if let Some(twc) = tb_wipe {
+                rt.PushAxisAlignedClip(&twc.to_d2d(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            }
+            brush.SetColor(&color_hex(COL_RECESSED, 1.0));
+            rt.FillRectangle(&toolbar_r.to_d2d(), brush);
+            brush.SetColor(&color_hex(COL_HAIRLINE, 1.0));
+            let tb_div_y = if is_bottom { toolbar_r.b - 1.0 } else { toolbar_r.t };
+            rt.FillRectangle(
+                &D2D_RECT_F {
+                    left: toolbar_r.l,
+                    top: tb_div_y,
+                    right: toolbar_r.r,
+                    bottom: tb_div_y + 1.0,
+                },
+                brush,
+            );
+            brush.SetColor(&color_hex(COL_HAIRLINE_SOFT, 1.0));
+            let tb_soft_y = if is_bottom { toolbar_r.t } else { toolbar_r.b - 1.0 };
+            rt.FillRectangle(
+                &D2D_RECT_F {
+                    left: toolbar_r.l,
+                    top: tb_soft_y,
+                    right: toolbar_r.r,
+                    bottom: tb_soft_y + 1.0,
+                },
+                brush,
+            );
+
+            let btn_y = toolbar_r.t + 4.5;
+            let btn_h = 21.0;
+            let specs: [(ToolbarBtn, &str, f32, bool); 4] = [
+                (ToolbarBtn::AutoJump, "自动跳转", 56.0, self.config.auto_jump_conversation),
+                (ToolbarBtn::PeekAutoHide, "自动隐藏", 56.0, self.config.peek_auto_hide),
+                (ToolbarBtn::MarkAllRead, "全部已读", 56.0, false),
+                (ToolbarBtn::ClearAll, "清空", 38.0, false),
+            ];
+            let mut bx = toolbar_r.l + 8.0;
+            self.toolbar_hits.clear();
+            for (i, (btn, label, bw, is_on)) in specs.iter().enumerate() {
+                let x = if *btn == ToolbarBtn::ClearAll {
+                    toolbar_r.r - 8.0 - *bw
+                } else {
+                    bx
+                };
+                let hov = EASE_EMPH.eval(self.toolbar_hover_t[i]);
+                let br = RectF::new(x, btn_y - hov * 1.0, x + *bw, btn_y + btn_h - hov * 1.0);
+                self.toolbar_hits.push(ToolbarHit {
+                    btn: *btn,
+                    rect: to_hit(br),
+                });
+
+                let outer_c = if *is_on {
+                    lerp_rgb(COL_BLUE_PAPER, COL_INK, hov)
+                } else {
+                    lerp_rgb(0x8B9398, COL_INK, hov)
+                };
+                let inner_bg = if *is_on { 0xE0F4FC } else { COL_PAPER };
+                let wipe_bg = if *is_on { COL_BLUE } else { COL_INK };
+                let fg = if hov > 0.5 {
+                    if *is_on { 0xFFFFFF } else { COL_PAPER }
+                } else if *is_on {
+                    COL_BLUE_PAPER
+                } else {
+                    COL_TEXT
+                };
+
+                if let Some(og) = create_single_chamfer_geo(factory, br, ChamferCorner::TopRight, 5.0) {
+                    brush.SetColor(&color_hex(outer_c, 1.0));
+                    rt.FillGeometry(&og, brush, None);
+                }
+                let bi = br.inset(1.0, 1.0);
+                if let Some(ig) = create_single_chamfer_geo(factory, bi, ChamferCorner::TopRight, 4.5) {
+                    brush.SetColor(&color_hex(inner_bg, 1.0));
+                    rt.FillGeometry(&ig, brush, None);
+                    if hov > 0.01 {
+                        let wipe_r = RectF::new(bi.l, bi.t, bi.l + bi.w() * hov, bi.b);
+                        rt.PushAxisAlignedClip(&wipe_r.to_d2d(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                        brush.SetColor(&color_hex(wipe_bg, 1.0));
+                        rt.FillGeometry(&ig, brush, None);
+                        rt.PopAxisAlignedClip();
+                    }
+                    let lw: Vec<u16> = label.encode_utf16().collect();
+                    brush.SetColor(&color_hex(fg, 1.0));
+                    rt.DrawText(
+                        &lw,
+                        &self.fmt_btn,
+                        &bi.to_d2d(),
+                        brush,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
+                bx += *bw + 5.0;
+            }
+            if tb_wipe.is_some() {
+                rt.PopAxisAlignedClip();
+            }
+
+            // === Band 4: Technical Ruler Footer (22px, 2px signal rule) ===
+            let ft_wipe = wake_footer.map(|p| clip_rect_for_wipe(footer_r, fx_edge, p));
+            if let Some(fwc) = ft_wipe {
+                rt.PushAxisAlignedClip(&fwc.to_d2d(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            }
+            brush.SetColor(&color_hex(COL_FOOTER_BG, 1.0));
+            rt.FillRectangle(&footer_r.to_d2d(), brush);
+
+            // 12px-spaced 3px ruler ticks
+            brush.SetColor(&color_hex(COL_INK, 0.25));
+            let tick_t = if is_bottom { footer_r.b - 5.0 } else { footer_r.t };
+            let mut tx = footer_r.l;
+            while tx < footer_r.r {
+                rt.FillRectangle(
+                    &D2D_RECT_F {
+                        left: tx,
+                        top: tick_t,
+                        right: tx + 1.0,
+                        bottom: tick_t + 3.0,
+                    },
+                    brush,
+                );
+                tx += 12.0;
+            }
+
+            // 2px semantic signal rule
+            let rule_y = if is_bottom { footer_r.t } else { footer_r.b - 2.0 };
+            brush.SetColor(&color_hex(tone.signal_rgb(), 1.0));
+            rt.FillRectangle(
+                &D2D_RECT_F {
+                    left: footer_r.l,
+                    top: rule_y,
+                    right: footer_r.r,
+                    bottom: rule_y + 2.0,
+                },
+                brush,
+            );
+
+            // Green LED + WPN // LIVE + SYNC OK · DOCK:{R|L|T|B}
+            let led_y = (footer_r.t + footer_r.b) * 0.5 - 2.5;
+            brush.SetColor(&color_hex(COL_GREEN, 1.0));
+            rt.FillRectangle(
+                &D2D_RECT_F {
+                    left: footer_r.l + 9.0,
+                    top: led_y,
+                    right: footer_r.l + 14.0,
+                    bottom: led_y + 5.0,
+                },
+                brush,
+            );
+            let fl: Vec<u16> = "WPN // LIVE".encode_utf16().collect();
+            brush.SetColor(&color_hex(COL_TEXT, 1.0));
+            rt.DrawText(
+                &fl,
+                &self.fmt_footer_l,
+                &D2D_RECT_F {
+                    left: footer_r.l + 19.0,
+                    top: footer_r.t,
+                    right: footer_r.l + 140.0,
+                    bottom: footer_r.b,
+                },
+                brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+            let fr_txt = format!("SYNC OK · DOCK:{}", self.config.dock_edge.code());
+            let fr: Vec<u16> = fr_txt.encode_utf16().collect();
+            brush.SetColor(&color_hex(COL_META, 1.0));
+            rt.DrawText(
+                &fr,
+                &self.fmt_footer_r,
+                &D2D_RECT_F {
+                    left: footer_r.r - 150.0,
+                    top: footer_r.t,
+                    right: footer_r.r - 9.0,
+                    bottom: footer_r.b,
+                },
+                brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+            if ft_wipe.is_some() {
+                rt.PopAxisAlignedClip();
+            }
+        }
+    }
+
+    fn hit_test_dip(&self, x: f32, y: f32) -> HitTarget {
+        if self.busy_lock {
+            return HitTarget::None;
+        }
+        match self.view {
+            ViewState::Silent => {
+                if x >= 0.0 && x <= self.shell_w_cur && y >= 0.0 && y <= self.shell_h_cur {
+                    HitTarget::Silent
+                } else {
+                    HitTarget::None
+                }
+            }
+            ViewState::Standby => {
+                if x >= 0.0 && x <= self.shell_w_cur && y >= 0.0 && y <= self.shell_h_cur {
+                    HitTarget::Standby
+                } else {
+                    HitTarget::None
+                }
+            }
+            ViewState::Peek => {
+                if self.peek_close_hit.contains(x, y) {
+                    HitTarget::PeekClose
+                } else if self.peek_read_hit.contains(x, y) {
+                    HitTarget::PeekRead
+                } else if self.peek_expand_hit.contains(x, y) {
+                    HitTarget::PeekExpand
+                } else if self.peek_body_hit.contains(x, y) {
+                    HitTarget::PeekBody
+                } else {
+                    HitTarget::None
+                }
+            }
+            ViewState::Expanded => {
+                if self.exp_header_hit.contains(x, y) {
+                    return HitTarget::ExpHeader;
+                }
+                for hit in &self.toolbar_hits {
+                    if hit.rect.contains(x, y) {
+                        return HitTarget::Toolbar(hit.btn);
+                    }
+                }
+                for (idx, card) in self.card_hits.iter().enumerate() {
+                    if card.rect.contains(x, y) {
+                        if card.dismiss_rect.contains(x, y) {
+                            return HitTarget::CardDismiss(idx);
+                        }
+                        if card.toggle_read_rect.contains(x, y) {
+                            return HitTarget::CardToggleRead(idx);
+                        }
+                        return HitTarget::CardBody(idx);
+                    }
+                }
+                HitTarget::None
+            }
+        }
+    }
+
+    fn handle_toolbar_click(&mut self, btn: ToolbarBtn) {
+        match btn {
+            ToolbarBtn::AutoJump => {
+                self.config.auto_jump_conversation = !self.config.auto_jump_conversation;
+                save_config(&self.config);
+                self.render_and_present();
+            }
+            ToolbarBtn::PeekAutoHide => {
+                self.config.peek_auto_hide = !self.config.peek_auto_hide;
+                save_config(&self.config);
+                self.render_and_present();
+                self.sync_anim_timer();
+            }
+            ToolbarBtn::MarkAllRead => {
+                let prev = self.cached_items.iter().filter(|i| !i.read).count();
+                if prev == 0 {
+                    return;
+                }
+                if let Ok(mut guard) = self.shared.lock() {
+                    if guard.history.mark_all_read() {
+                        save_history(&guard.history);
+                    }
+                }
+                self.reload_items_cache();
+                self.trigger_header_count_tick(prev, 0);
+                self.sync_anim_timer();
+                self.render_and_present();
+            }
+            ToolbarBtn::ClearAll => {
+                self.clear_all_in_expanded_with_fx();
+            }
+        }
+    }
+
+    fn show_context_menu(&mut self) {
+        self.menu_open = true;
         unsafe {
             let Ok(hmenu) = CreatePopupMenu() else {
+                self.menu_open = false;
                 return;
             };
-            let _ = AppendMenuW(hmenu, MF_STRING, CMD_TOGGLE_VISIBLE, w!("显示 / 隐藏"));
-            let collapse_label = if self.collapsed {
-                w!("展开侧边栏")
-            } else {
-                w!("收起为状态条")
-            };
-            let _ = AppendMenuW(hmenu, MF_STRING, CMD_TOGGLE_COLLAPSE, collapse_label);
-            let _ = AppendMenuW(hmenu, MF_STRING, CMD_DOCK_SECONDARY, w!("停靠到副屏右侧"));
+            let _ = AppendMenuW(hmenu, MF_STRING, CMD_TOGGLE_VISIBLE, w!("展开 / 收起面板"));
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
-            let pin_flags = MF_STRING
-                | if self.config.topmost {
-                    MF_CHECKED
-                } else {
-                    MF_UNCHECKED
-                };
-            let _ = AppendMenuW(hmenu, pin_flags, CMD_TOGGLE_TOPMOST, w!("窗口置顶"));
-            let jump_flags = MF_STRING
-                | if self.config.auto_jump_conversation {
-                    MF_CHECKED
-                } else {
-                    MF_UNCHECKED
-                };
+
+            let add_dock = |id: usize, label: PCWSTR, edge: DockEdge| {
+                let flags = MF_STRING
+                    | if self.config.dock_edge == edge {
+                        MF_CHECKED
+                    } else {
+                        MF_UNCHECKED
+                    };
+                let _ = AppendMenuW(hmenu, flags, id, label);
+            };
+            add_dock(CMD_DOCK_RIGHT, w!("停靠：→ 贴右"), DockEdge::Right);
+            add_dock(CMD_DOCK_LEFT, w!("停靠：← 贴左"), DockEdge::Left);
+            add_dock(CMD_DOCK_TOP, w!("停靠：↑ 贴上"), DockEdge::Top);
+            add_dock(CMD_DOCK_BOTTOM, w!("停靠：↓ 贴下"), DockEdge::Bottom);
+            let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
+
+            let add_dwell = |id: usize, label: PCWSTR, val: u32| {
+                let flags = MF_STRING
+                    | if self.config.top_dwell_ms == val {
+                        MF_CHECKED
+                    } else {
+                        MF_UNCHECKED
+                    };
+                let _ = AppendMenuW(hmenu, flags, id, label);
+            };
+            add_dwell(CMD_DWELL_320, w!("贴上防误触：320ms"), 320);
+            add_dwell(CMD_DWELL_500, w!("贴上防误触：500ms"), 500);
+            add_dwell(CMD_DWELL_0, w!("贴上防误触：0ms"), 0);
+            let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
+
             let _ = AppendMenuW(
                 hmenu,
-                jump_flags,
+                MF_STRING | if self.config.topmost { MF_CHECKED } else { MF_UNCHECKED },
+                CMD_TOGGLE_TOPMOST,
+                w!("窗口置顶"),
+            );
+            let _ = AppendMenuW(
+                hmenu,
+                MF_STRING
+                    | if self.config.auto_jump_conversation {
+                        MF_CHECKED
+                    } else {
+                        MF_UNCHECKED
+                    },
                 CMD_TOGGLE_AUTO_JUMP,
                 w!("点击自动跳转对话 (Ctrl+K)"),
+            );
+            let _ = AppendMenuW(
+                hmenu,
+                MF_STRING
+                    | if self.config.peek_auto_hide {
+                        MF_CHECKED
+                    } else {
+                        MF_UNCHECKED
+                    },
+                CMD_TOGGLE_PEEK_AUTOHIDE,
+                w!("Peek 横幅自动隐藏"),
             );
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(hmenu, MF_STRING, CMD_MARK_ALL_READ, w!("全部标为已读"));
@@ -2373,27 +5649,39 @@ impl AppState {
                 None,
             );
             let _ = DestroyMenu(hmenu);
+            self.menu_open = false;
 
             match cmd.0 as usize {
-                CMD_TOGGLE_VISIBLE => self.toggle_visibility(),
-                CMD_TOGGLE_COLLAPSE => self.handle_header_click(HeaderBtn::Collapse),
-                CMD_DOCK_SECONDARY => self.dock_to_secondary_right(),
-                CMD_TOGGLE_TOPMOST => self.handle_header_click(HeaderBtn::Pin),
-                CMD_TOGGLE_AUTO_JUMP => self.handle_header_click(HeaderBtn::AutoJump),
-                CMD_MARK_ALL_READ => {
-                    if let Ok(mut guard) = self.shared.lock() {
-                        if guard.history.mark_all_read() {
-                            save_history(&guard.history);
-                        }
-                    }
-                    self.request_repaint();
+                CMD_TOGGLE_VISIBLE => self.toggle_from_tray(),
+                CMD_DOCK_RIGHT => self.set_dock_edge(DockEdge::Right),
+                CMD_DOCK_LEFT => self.set_dock_edge(DockEdge::Left),
+                CMD_DOCK_TOP => self.set_dock_edge(DockEdge::Top),
+                CMD_DOCK_BOTTOM => self.set_dock_edge(DockEdge::Bottom),
+                CMD_DWELL_320 => {
+                    self.config.top_dwell_ms = 320;
+                    save_config(&self.config);
                 }
+                CMD_DWELL_500 => {
+                    self.config.top_dwell_ms = 500;
+                    save_config(&self.config);
+                }
+                CMD_DWELL_0 => {
+                    self.config.top_dwell_ms = 0;
+                    save_config(&self.config);
+                }
+                CMD_TOGGLE_TOPMOST => {
+                    self.config.topmost = !self.config.topmost;
+                    save_config(&self.config);
+                    self.apply_topmost();
+                }
+                CMD_TOGGLE_AUTO_JUMP => self.handle_toolbar_click(ToolbarBtn::AutoJump),
+                CMD_TOGGLE_PEEK_AUTOHIDE => self.handle_toolbar_click(ToolbarBtn::PeekAutoHide),
+                CMD_MARK_ALL_READ => self.handle_toolbar_click(ToolbarBtn::MarkAllRead),
                 CMD_REFRESH_NOW => {
                     self.force_refresh.store(true, Ordering::Release);
                 }
-                CMD_CLEAR_ALL => self.handle_header_click(HeaderBtn::Clear),
+                CMD_CLEAR_ALL => self.handle_toolbar_click(ToolbarBtn::ClearAll),
                 CMD_QUIT => {
-                    self.save_window_rect();
                     let _ = DestroyWindow(self.hwnd);
                 }
                 _ => {}
@@ -2401,22 +5689,28 @@ impl AppState {
         }
     }
 
-    fn toggle_visibility(&mut self) {
-        unsafe {
-            let visible = IsWindowVisible(self.hwnd).as_bool();
-            if visible {
-                let _ = ShowWindow(self.hwnd, SW_HIDE);
-            } else {
-                self.ensure_on_screen();
-                let _ = ShowWindow(self.hwnd, SW_SHOW);
-                self.request_repaint();
+    fn toggle_from_tray(&mut self) {
+        if let Some(at) = self.last_blank_collapse_at {
+            if at.elapsed() < Duration::from_millis(300) {
+                return;
             }
         }
+        if self.view == ViewState::Expanded {
+            self.collapse_to_rest();
+        } else {
+            let _ = unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
+            self.transition_to(ViewState::Expanded, false, true, None);
+        }
+    }
+
+    fn handle_display_change(&mut self) {
+        self.refresh_monitor();
+        self.render_and_present();
     }
 
     fn add_tray_icon(&self) {
         let mut tip = [0u16; 128];
-        let text = "反重力通知侧边栏";
+        let text = "PATS · 反重力通知";
         for (i, u) in text.encode_utf16().take(127).enumerate() {
             tip[i] = u;
         }
@@ -2455,78 +5749,21 @@ fn state_from_hwnd(hwnd: HWND) -> *mut AppState {
     }
 }
 
-fn detect_resize_edge_for_state(x: f32, y: f32, w: f32, h: f32, collapsed: bool) -> ResizeEdge {
-    let on_left = x < RESIZE_BORDER;
-    let on_right = x > w - RESIZE_BORDER;
-    if collapsed {
-        return if on_left {
-            ResizeEdge::Left
-        } else if on_right {
-            ResizeEdge::Right
-        } else {
-            ResizeEdge::None
-        };
-    }
-
-    let on_top = y < RESIZE_BORDER;
-    let on_bottom = y > h - RESIZE_BORDER;
-
-    if on_top && on_left {
-        ResizeEdge::TopLeft
-    } else if on_top && on_right {
-        ResizeEdge::TopRight
-    } else if on_bottom && on_left {
-        ResizeEdge::BottomLeft
-    } else if on_bottom && on_right {
-        ResizeEdge::BottomRight
-    } else if on_left {
-        ResizeEdge::Left
-    } else if on_right {
-        ResizeEdge::Right
-    } else if on_top {
-        ResizeEdge::Top
-    } else if on_bottom {
-        ResizeEdge::Bottom
-    } else {
-        ResizeEdge::None
-    }
-}
-
-fn hit_test(hwnd: HWND, state: &AppState, lparam: LPARAM) -> LRESULT {
-    let sx = (lparam.0 & 0xFFFF) as i16 as i32;
-    let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-    let mut pt = POINT { x: sx, y: sy };
-    unsafe {
-        let _ = ScreenToClient(hwnd, &mut pt);
-    }
-    let (w_px, h_px) = state.client_px();
-    let w = state.px_to_dip(w_px as f32);
-    let h = state.px_to_dip(h_px as f32);
-    let x = state.px_to_dip(pt.x as f32);
-    let y = state.px_to_dip(pt.y as f32);
-
-    if detect_resize_edge_for_state(x, y, w, h, state.collapsed) != ResizeEdge::None {
-        return LRESULT(HTCLIENT as isize);
-    }
-
-    if state.collapsed {
-        if state.header_hits.iter().any(|h| h.rect.contains(x, y)) {
-            return LRESULT(HTCLIENT as isize);
-        }
-        return LRESULT(HTCAPTION as isize);
-    }
-
-    if y <= HEADER_H {
-        if state.header_hits.iter().any(|h| h.rect.contains(x, y)) {
-            return LRESULT(HTCLIENT as isize);
-        }
-        return LRESULT(HTCAPTION as isize);
-    }
-
-    LRESULT(HTCLIENT as isize)
-}
-
 unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        wnd_proc_inner(hwnd, msg, wparam, lparam)
+    })) {
+        Ok(res) => res,
+        Err(_) => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn wnd_proc_inner(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -2536,62 +5773,345 @@ unsafe extern "system" fn wnd_proc(
 
     match msg {
         WM_ERASEBKGND => LRESULT(1),
-        WM_NCHITTEST => {
-            if !ptr.is_null() {
-                return hit_test(hwnd, &*ptr, lparam);
-            }
-            DefWindowProcW(hwnd, msg, wparam, lparam)
-        }
-        WM_NCLBUTTONDBLCLK => {
-            if !ptr.is_null() {
-                let state = &mut *ptr;
-                if state.collapsed {
-                    state.expand();
-                    return LRESULT(0);
-                }
-            }
-            DefWindowProcW(hwnd, msg, wparam, lparam)
+        WM_PAINT => {
+            let _ = ValidateRect(hwnd, None);
+            LRESULT(0)
         }
         WM_SETCURSOR => {
-            if !ptr.is_null() && (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
+            if !ptr.is_null() {
                 let state = &*ptr;
-                let mut pt = POINT::default();
-                let _ = GetCursorPos(&mut pt);
-                let _ = ScreenToClient(hwnd, &mut pt);
-                let (w_px, h_px) = state.client_px();
-                let edge = if state.resizing != ResizeEdge::None {
-                    state.resizing
+                let hit = if state.pointer_inside_shell {
+                    state.hit_test_dip(state.hover_x, state.hover_y)
                 } else {
-                    detect_resize_edge_for_state(
-                        state.px_to_dip(pt.x as f32),
-                        state.px_to_dip(pt.y as f32),
-                        state.px_to_dip(w_px as f32),
-                        state.px_to_dip(h_px as f32),
-                        state.collapsed,
-                    )
+                    HitTarget::None
                 };
-                let cursor_id = match edge {
-                    ResizeEdge::Left | ResizeEdge::Right => IDC_SIZEWE,
-                    ResizeEdge::Top | ResizeEdge::Bottom => IDC_SIZENS,
-                    ResizeEdge::TopLeft | ResizeEdge::BottomRight => IDC_SIZENWSE,
-                    ResizeEdge::TopRight | ResizeEdge::BottomLeft => IDC_SIZENESW,
-                    ResizeEdge::None => IDC_ARROW,
+                let cur_id = if matches!(hit, HitTarget::None) {
+                    IDC_ARROW
+                } else {
+                    IDC_HAND
                 };
-                if let Ok(cur) = LoadCursorW(None, cursor_id) {
+                if let Ok(cur) = LoadCursorW(None, cur_id) {
                     let _ = SetCursor(cur);
                 }
                 return LRESULT(1);
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
-        WM_SIZE => {
+        WM_MOUSEMOVE => {
             if !ptr.is_null() {
-                let w = (lparam.0 & 0xFFFF) as u32;
-                let h = ((lparam.0 >> 16) & 0xFFFF) as u32;
-                (*ptr).resize_render_target(w, h);
-                (*ptr).request_repaint();
+                let state = &mut *ptr;
+                let px = (lparam.0 & 0xFFFF) as i16 as i32;
+                let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let scale = (state.eff_dpi / 96.0).max(1.0);
+                let shell_w = state.last_shell_rc.right - state.last_shell_rc.left;
+                let shell_h = state.last_shell_rc.bottom - state.last_shell_rc.top;
+                let sx = px - state.last_shell_win_off.0;
+                let sy = py - state.last_shell_win_off.1;
+                let inside = sx >= 0 && sx < shell_w && sy >= 0 && sy < shell_h;
+
+                let was_inside = state.pointer_inside_shell;
+                state.pointer_inside_shell = inside;
+                if inside {
+                    state.hover_x = sx as f32 / scale;
+                    state.hover_y = sy as f32 / scale;
+                    state.silent_grace_until = None;
+                    let next_hit = state.hit_test_dip(state.hover_x, state.hover_y);
+                    let target_changed = !was_inside || next_hit != state.last_hover_target;
+                    if !was_inside {
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        let _ = TrackMouseEvent(&mut tme);
+
+                        if state.view == ViewState::Peek && !state.busy_lock {
+                            state.peek_hover_hold = true;
+                        } else if state.view == ViewState::Silent && !state.busy_lock {
+                            let dwell = if state.config.dock_edge == DockEdge::Top {
+                                state.config.top_dwell_ms
+                            } else {
+                                0
+                            };
+                            if dwell > 0 {
+                                state.dwell_start = Some(Instant::now());
+                            } else {
+                                state.last_hover_target = HitTarget::None;
+                                state.transition_to(ViewState::Standby, false, true, None);
+                                return LRESULT(0);
+                            }
+                        }
+                    }
+                    if target_changed {
+                        state.last_hover_target = next_hit;
+                        state.sync_anim_timer();
+                        // Let the 64fps timer drive frames when already animating to prevent input-queue flooding.
+                        if !state.anim_timer_active {
+                            state.render_and_present();
+                        }
+                    }
+                } else if was_inside {
+                    state.hover_x = -100.0;
+                    state.hover_y = -100.0;
+                    state.last_hover_target = HitTarget::None;
+                    state.dwell_start = None;
+                    if state.view == ViewState::Peek && !state.busy_lock {
+                        state.peek_hover_hold = false;
+                    } else if state.view == ViewState::Standby
+                        && !state.cached_items.iter().any(|i| !i.read)
+                        && !state.busy_lock
+                    {
+                        state.silent_grace_until = Some(
+                            Instant::now() + Duration::from_secs_f32(SILENT_RETURN_GRACE_MS / 1000.0),
+                        );
+                    }
+                    state.sync_anim_timer();
+                    if !state.anim_timer_active {
+                        state.render_and_present();
+                    }
+                }
             }
             LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            if !ptr.is_null() {
+                let state = &mut *ptr;
+                state.pointer_inside_shell = false;
+                state.hover_x = -100.0;
+                state.hover_y = -100.0;
+                state.last_hover_target = HitTarget::None;
+                state.dwell_start = None;
+                if state.view == ViewState::Peek && !state.busy_lock {
+                    state.peek_hover_hold = false;
+                } else if state.view == ViewState::Standby
+                    && !state.cached_items.iter().any(|i| !i.read)
+                    && !state.busy_lock
+                {
+                    state.silent_grace_until = Some(
+                        Instant::now() + Duration::from_secs_f32(SILENT_RETURN_GRACE_MS / 1000.0),
+                    );
+                }
+                state.sync_anim_timer();
+                if !state.anim_timer_active {
+                    state.render_and_present();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            if !ptr.is_null() {
+                let px = (lparam.0 & 0xFFFF) as i16 as i32;
+                let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let target = {
+                    let state = &mut *ptr;
+                    let scale = (state.eff_dpi / 96.0).max(1.0);
+                    let sx = px - state.last_shell_win_off.0;
+                    let sy = py - state.last_shell_win_off.1;
+                    let x = sx as f32 / scale;
+                    let y = sy as f32 / scale;
+                    let t = state.hit_test_dip(x, y);
+                    if t == HitTarget::Silent {
+                        state.dwell_start = None;
+                    }
+                    state.pressed_target = t;
+                    t
+                };
+                if target != HitTarget::None {
+                    let _ = SetCapture(hwnd);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            if !ptr.is_null() {
+                let pressed = (*ptr).pressed_target;
+                (*ptr).pressed_target = HitTarget::None;
+                let _ = ReleaseCapture();
+
+                let state = &mut *ptr;
+                let mut cur_pt = POINT::default();
+                let _ = GetCursorPos(&mut cur_pt);
+                let px = (lparam.0 & 0xFFFF) as i16 as i32;
+                let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let scale = (state.eff_dpi / 96.0).max(1.0);
+                let sx = px - state.last_shell_win_off.0;
+                let sy = py - state.last_shell_win_off.1;
+                let x = sx as f32 / scale;
+                let y = sy as f32 / scale;
+                let released = state.hit_test_dip(x, y);
+
+                if !click_targets_match(pressed, released) {
+                    return LRESULT(0);
+                }
+                match released {
+                    HitTarget::Silent | HitTarget::Standby => {
+                        state.transition_to(ViewState::Expanded, false, true, Some(cur_pt));
+                    }
+                    HitTarget::PeekBody => state.trigger_peek_jump(),
+                    HitTarget::PeekClose => state.trigger_peek_disappear(PeekDisappearMode::Dismiss),
+                    HitTarget::PeekRead => state.trigger_peek_disappear(PeekDisappearMode::Read),
+                    HitTarget::PeekExpand => {
+                        state.transition_to(ViewState::Expanded, false, true, Some(cur_pt));
+                    }
+                    HitTarget::ExpHeader => state.collapse_to_rest(),
+                    HitTarget::Toolbar(btn) => state.handle_toolbar_click(btn),
+                    HitTarget::CardDismiss(idx) => {
+                        if let Some(card) = state.card_hits.get(idx).cloned() {
+                            state.dismiss_card_with_fx(card);
+                        }
+                    }
+                    HitTarget::CardToggleRead(idx) => {
+                        if let Some(card) = state.card_hits.get(idx).cloned() {
+                            let prev_unread = state.cached_items.iter().filter(|i| !i.read).count();
+                            let view_cid = state.shared.lock().ok().and_then(|guard| {
+                                guard
+                                    .history
+                                    .items
+                                    .iter()
+                                    .find(|i| i.key == card.key && i.read)
+                                    .and_then(|i| i.conversation_id.clone())
+                            });
+                            let current_view_secs = view_cid
+                                .as_deref()
+                                .and_then(crate::transcript::read_last_user_view_secs);
+                            if let Ok(mut guard) = state.shared.lock() {
+                                if guard
+                                    .history
+                                    .toggle_read_with_view_floor(&card.key, current_view_secs)
+                                    .is_some()
+                                {
+                                    save_history(&guard.history);
+                                }
+                            }
+                            state.reload_items_cache();
+                            let next_unread = state.cached_items.iter().filter(|i| !i.read).count();
+                            state.trigger_header_count_tick(prev_unread, next_unread);
+                            state.sync_anim_timer();
+                            state.render_and_present();
+                        }
+                    }
+                    HitTarget::CardBody(idx) => {
+                        if let Some(card) = state.card_hits.get(idx).cloned() {
+                            state.trigger_expanded_card_jump(card);
+                        }
+                    }
+                    HitTarget::None => {}
+                }
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            if !ptr.is_null() {
+                (*ptr).pressed_target = HitTarget::None;
+            }
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            if !ptr.is_null() {
+                let state = &mut *ptr;
+                let px = (lparam.0 & 0xFFFF) as i16 as i32;
+                let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let scale = (state.eff_dpi / 96.0).max(1.0);
+                let sx = px - state.last_shell_win_off.0;
+                let sy = py - state.last_shell_win_off.1;
+                let x = sx as f32 / scale;
+                let y = sy as f32 / scale;
+                match state.view {
+                    ViewState::Expanded => {
+                        if let Some(card) = state
+                            .card_hits
+                            .iter()
+                            .find(|c| c.rect.contains(x, y))
+                            .cloned()
+                        {
+                            if copy_to_clipboard(hwnd, &card.copy_text) {
+                                state.show_toast("已复制到剪贴板");
+                            }
+                        } else {
+                            state.show_context_menu();
+                        }
+                    }
+                    ViewState::Peek => {
+                        if state.peek_body_hit.contains(x, y) {
+                            if let Some(pk) = state.peek_item_key.as_deref() {
+                                if let Some(item) = state.visible_items().into_iter().find(|i| i.key == pk) {
+                                    let txt = if item.body.is_empty() {
+                                        item.title
+                                    } else {
+                                        format!("{}\n{}", item.title, item.body)
+                                    };
+                                    if copy_to_clipboard(hwnd, &txt) {
+                                        state.show_toast("已复制到剪贴板");
+                                    }
+                                }
+                            }
+                        } else {
+                            state.show_context_menu();
+                        }
+                    }
+                    ViewState::Silent | ViewState::Standby => {
+                        state.show_context_menu();
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            if !ptr.is_null() {
+                let state = &mut *ptr;
+                if state.view == ViewState::Expanded {
+                    let delta = ((wparam.0 >> 16) as i16) as f32;
+                    let dir = if state.config.dock_edge == DockEdge::Bottom {
+                        delta * 0.45
+                    } else {
+                        -delta * 0.45
+                    };
+                    state.scroll_target_y =
+                        (state.scroll_target_y + dir).clamp(0.0, state.max_scroll_y.max(0.0));
+                    if state.reduced_motion {
+                        state.scroll_y = state.scroll_target_y;
+                        state.render_and_present();
+                    } else {
+                        state.sync_anim_timer();
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_ACTIVATE => {
+            if !ptr.is_null() {
+                let state = &mut *ptr;
+                let active_state = (wparam.0 & 0xFFFF) as u32;
+                if active_state == WA_INACTIVE
+                    && state.view == ViewState::Expanded
+                    && !state.busy_lock
+                    && !state.menu_open
+                {
+                    state.last_blank_collapse_at = Some(Instant::now());
+                    state.collapse_to_rest();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            if !ptr.is_null() && wparam.0 == VK_ESCAPE.0 as usize {
+                let state = &mut *ptr;
+                if state.view == ViewState::Expanded && !state.busy_lock {
+                    state.collapse_to_rest();
+                    return LRESULT(0);
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_SETTINGCHANGE => {
+            if !ptr.is_null() {
+                let state = &mut *ptr;
+                state.reduced_motion = !system_animations_enabled();
+                state.sync_anim_timer();
+                state.render_and_present();
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_DISPLAYCHANGE => {
             if !ptr.is_null() {
@@ -2602,369 +6122,83 @@ unsafe extern "system" fn wnd_proc(
         WM_DPICHANGED => {
             if !ptr.is_null() {
                 let state = &mut *ptr;
-                let prev_dpi = state.eff_dpi.max(96.0);
-                let suggested = &*(lparam.0 as *const RECT);
-                let sw = suggested.right - suggested.left;
-                let sh = suggested.bottom - suggested.top;
-                let _ = SetWindowPos(
-                    hwnd,
-                    HWND::default(),
-                    suggested.left,
-                    suggested.top,
-                    sw,
-                    sh,
-                    SWP_NOACTIVATE | SWP_NOZORDER,
-                );
-                state.refresh_scale();
-                if state.collapsed {
-                    let ratio = state.eff_dpi / prev_dpi;
-                    state.expanded_height_px = ((state.expanded_height_px as f32) * ratio)
-                        .round()
-                        .max(260.0) as i32;
-                    let ch = state.collapsed_height_px();
-                    let _ = SetWindowPos(
-                        hwnd,
-                        HWND::default(),
-                        suggested.left,
-                        suggested.top,
-                        sw,
-                        ch,
-                        SWP_NOACTIVATE | SWP_NOZORDER,
-                    );
-                }
-                let (cw, ch) = state.client_px();
-                state.resize_render_target(cw, ch);
-                state.request_repaint();
-            }
-            LRESULT(0)
-        }
-        WM_EXITSIZEMOVE => {
-            if !ptr.is_null() {
-                let state = &mut *ptr;
-                state.refresh_scale();
-                state.save_window_rect();
-                let mut rc = RECT::default();
-                if GetWindowRect(hwnd, &mut rc).is_ok() {
-                    let w = rc.right - rc.left;
-                    let h = rc.bottom - rc.top;
-                    state.on_secondary = is_rect_on_secondary_monitor(rc.left, rc.top, w, h);
-                    state.relocated_from_secondary = false;
-                    state.saved_secondary_rect = if state.on_secondary {
-                        Some((rc.left, rc.top, w, h))
-                    } else {
-                        None
-                    };
-                }
-                state.request_repaint();
-            }
-            LRESULT(0)
-        }
-        WM_PAINT => {
-            let mut ps = PAINTSTRUCT::default();
-            let _ = BeginPaint(hwnd, &mut ps);
-            if !ptr.is_null() {
-                (*ptr).paint();
-            }
-            let _ = EndPaint(hwnd, &ps);
-            LRESULT(0)
-        }
-        WM_LBUTTONDOWN => {
-            if !ptr.is_null() {
-                let state = &mut *ptr;
-                let px = (lparam.0 & 0xFFFF) as i16 as f32;
-                let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-                let (w_px, h_px) = state.client_px();
-                let edge = detect_resize_edge_for_state(
-                    state.px_to_dip(px),
-                    state.px_to_dip(py),
-                    state.px_to_dip(w_px as f32),
-                    state.px_to_dip(h_px as f32),
-                    state.collapsed,
-                );
-                if edge != ResizeEdge::None {
-                    state.resizing = edge;
-                    let _ = GetCursorPos(&mut state.resize_start_cursor);
-                    let _ = GetWindowRect(hwnd, &mut state.resize_start_rect);
-                    let _ = SetCapture(hwnd);
-                    return LRESULT(0);
-                }
-            }
-            DefWindowProcW(hwnd, msg, wparam, lparam)
-        }
-        WM_MOUSEMOVE => {
-            if !ptr.is_null() {
-                let state = &mut *ptr;
-                if state.resizing != ResizeEdge::None {
-                    let mut cur = POINT::default();
-                    let _ = GetCursorPos(&mut cur);
-                    let dx = cur.x - state.resize_start_cursor.x;
-                    let dy = cur.y - state.resize_start_cursor.y;
-                    let mut l = state.resize_start_rect.left;
-                    let mut t = state.resize_start_rect.top;
-                    let mut r = state.resize_start_rect.right;
-                    let mut b = state.resize_start_rect.bottom;
-                    let min_w = (240.0 * state.eff_dpi / 96.0).round() as i32;
-                    let min_h = (260.0 * state.eff_dpi / 96.0).round() as i32;
-
-                    match state.resizing {
-                        ResizeEdge::Left | ResizeEdge::TopLeft | ResizeEdge::BottomLeft => {
-                            l = (l + dx).min(r - min_w);
-                        }
-                        ResizeEdge::Right | ResizeEdge::TopRight | ResizeEdge::BottomRight => {
-                            r = (r + dx).max(l + min_w);
-                        }
-                        _ => {}
-                    }
-                    match state.resizing {
-                        ResizeEdge::Top | ResizeEdge::TopLeft | ResizeEdge::TopRight => {
-                            t = (t + dy).min(b - min_h);
-                        }
-                        ResizeEdge::Bottom | ResizeEdge::BottomLeft | ResizeEdge::BottomRight => {
-                            b = (b + dy).max(t + min_h);
-                        }
-                        _ => {}
-                    }
-                    let _ = SetWindowPos(
-                        hwnd,
-                        HWND::default(),
-                        l,
-                        t,
-                        r - l,
-                        b - t,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
-                    );
-                    return LRESULT(0);
-                }
-
-                let px = (lparam.0 & 0xFFFF) as i16 as f32;
-                let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-                state.hover_x = state.px_to_dip(px);
-                state.hover_y = state.px_to_dip(py);
-                if !state.hover_inside {
-                    let mut tme = TRACKMOUSEEVENT {
-                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE,
-                        hwndTrack: hwnd,
-                        dwHoverTime: 0,
-                    };
-                    let _ = TrackMouseEvent(&mut tme);
-                }
-                state.hover_inside = true;
-                state.request_repaint();
-            }
-            LRESULT(0)
-        }
-        WM_CAPTURECHANGED => {
-            if !ptr.is_null() {
-                let state = &mut *ptr;
-                if state.resizing != ResizeEdge::None {
-                    state.resizing = ResizeEdge::None;
-                    state.save_window_rect();
-                    let mut rc = RECT::default();
-                    if GetWindowRect(hwnd, &mut rc).is_ok() {
-                        let w = rc.right - rc.left;
-                        let h = rc.bottom - rc.top;
-                        state.on_secondary = is_rect_on_secondary_monitor(rc.left, rc.top, w, h);
-                        state.relocated_from_secondary = false;
-                        state.saved_secondary_rect = if state.on_secondary {
-                            Some((rc.left, rc.top, w, h))
-                        } else {
-                            None
-                        };
-                    }
-                }
-            }
-            LRESULT(0)
-        }
-        WM_MOUSELEAVE => {
-            if !ptr.is_null() {
-                (*ptr).hover_inside = false;
-                (*ptr).request_repaint();
-            }
-            LRESULT(0)
-        }
-        WM_MOUSEWHEEL => {
-            if !ptr.is_null() {
-                let state = &mut *ptr;
-                let delta = ((wparam.0 >> 16) as i16) as f32;
-                state.scroll_y = (state.scroll_y - delta * 0.45).clamp(0.0, state.max_scroll_y);
-                state.request_repaint();
-            }
-            LRESULT(0)
-        }
-        WM_LBUTTONUP => {
-            if !ptr.is_null() {
-                let state = &mut *ptr;
-                if state.resizing != ResizeEdge::None {
-                    state.resizing = ResizeEdge::None;
-                    let _ = ReleaseCapture();
-                    state.save_window_rect();
-                    let mut rc = RECT::default();
-                    if GetWindowRect(hwnd, &mut rc).is_ok() {
-                        let w = rc.right - rc.left;
-                        let h = rc.bottom - rc.top;
-                        state.on_secondary = is_rect_on_secondary_monitor(rc.left, rc.top, w, h);
-                        state.relocated_from_secondary = false;
-                        state.saved_secondary_rect = if state.on_secondary {
-                            Some((rc.left, rc.top, w, h))
-                        } else {
-                            None
-                        };
-                    }
-                    return LRESULT(0);
-                }
-
-                let px = (lparam.0 & 0xFFFF) as i16 as f32;
-                let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-                let x = state.px_to_dip(px);
-                let y = state.px_to_dip(py);
-
-                if let Some(btn) = state
-                    .header_hits
-                    .iter()
-                    .find(|h| h.rect.contains(x, y))
-                    .map(|h| h.btn)
-                {
-                    state.handle_header_click(btn);
-                    return LRESULT(0);
-                }
-
-                if let Some(card) = state
-                    .card_hits
-                    .iter()
-                    .find(|c| c.rect.contains(x, y))
-                    .cloned()
-                {
-                    if card.dismiss_rect.contains(x, y) {
-                        if let Ok(mut guard) = state.shared.lock() {
-                            if guard.history.dismiss(&card.key) {
-                                save_history(&guard.history);
-                            }
-                        }
-                        state.request_repaint();
-                    } else if card.toggle_read_rect.contains(x, y) {
-                        let view_cid = {
-                            state.shared.lock().ok().and_then(|guard| {
-                                guard
-                                    .history
-                                    .items
-                                    .iter()
-                                    .find(|i| i.key == card.key && i.read)
-                                    .and_then(|i| i.conversation_id.clone())
-                            })
-                        };
-                        let current_view_secs = view_cid
-                            .as_deref()
-                            .and_then(crate::transcript::read_last_user_view_secs);
-                        if let Ok(mut guard) = state.shared.lock() {
-                            if guard
-                                .history
-                                .toggle_read_with_view_floor(&card.key, current_view_secs)
-                                .is_some()
-                            {
-                                save_history(&guard.history);
-                            }
-                        }
-                        state.request_repaint();
-                    } else {
-                        if let Ok(mut guard) = state.shared.lock() {
-                            if guard.history.mark_read_single(&card.key) {
-                                save_history(&guard.history);
-                            }
-                        }
-                        let mut hint = card.conversation_hint.clone();
-                        if hint.is_none() && card.kind == NotifKind::Approval {
-                            if let Some(m) = crate::transcript::resolve_approval_match(
-                                &card.body,
-                                card.arrival_unix_secs,
-                            ) {
-                                if let Ok(mut guard) = state.shared.lock() {
-                                    if guard.history.set_conversation_info(
-                                        &card.key,
-                                        Some(m.conversation_id),
-                                        Some(m.hint.clone()),
-                                    ) {
-                                        save_history(&guard.history);
-                                    }
-                                }
-                                hint = Some(m.hint);
-                            }
-                        }
-                        state.request_repaint();
-                        let _ = jump_to_antigravity_conversation(
-                            hint.as_deref(),
-                            state.config.auto_jump_conversation,
-                            state.config.jump_enter_delay_ms,
-                        );
-                    }
-                }
-            }
-            LRESULT(0)
-        }
-        WM_RBUTTONUP => {
-            if !ptr.is_null() {
-                let state = &mut *ptr;
-                let px = (lparam.0 & 0xFFFF) as i16 as f32;
-                let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-                let x = state.px_to_dip(px);
-                let y = state.px_to_dip(py);
-                if let Some(card) = state
-                    .card_hits
-                    .iter()
-                    .find(|c| c.rect.contains(x, y))
-                    .cloned()
-                {
-                    if copy_to_clipboard(hwnd, &card.copy_text) {
-                        state.show_toast("已复制到剪贴板");
-                    }
-                }
+                state.refresh_monitor();
+                state.render_and_present();
             }
             LRESULT(0)
         }
         WM_TIMER => {
             if !ptr.is_null() {
                 let state = &mut *ptr;
-                if wparam.0 == TIMER_HIDE_TOAST {
-                    let _ = KillTimer(hwnd, TIMER_HIDE_TOAST);
-                    state.toast_text = None;
-                } else if wparam.0 == TIMER_DISPLAY_CHANGE {
-                    let _ = KillTimer(hwnd, TIMER_DISPLAY_CHANGE);
-                    state.handle_display_change();
-                    return LRESULT(0);
+                match wparam.0 {
+                    TIMER_ANIM => state.tick_animations(),
+                    TIMER_HIDE_TOAST => {
+                        let _ = KillTimer(hwnd, TIMER_HIDE_TOAST);
+                        state.toast_text = None;
+                        state.render_and_present();
+                    }
+                    TIMER_DISPLAY_CHANGE => {
+                        let _ = KillTimer(hwnd, TIMER_DISPLAY_CHANGE);
+                        state.handle_display_change();
+                    }
+                    TIMER_REFRESH_TIME => {
+                        if matches!(state.view, ViewState::Peek | ViewState::Expanded) {
+                            state.render_and_present();
+                        }
+                    }
+                    _ => {}
                 }
-                state.request_repaint();
             }
             LRESULT(0)
         }
         WM_APP_NOTIFS_UPDATED => {
             if !ptr.is_null() {
                 let state = &mut *ptr;
+                state.reload_items_cache();
                 let items = state.visible_items();
-                let has_new_unread = items
+                let new_unread = items
                     .iter()
-                    .any(|i| !i.read && !state.known_visible_keys.contains(&i.key));
-                state.known_visible_keys = items.into_iter().map(|i| i.key).collect();
-                if has_new_unread {
-                    state.scroll_y = 0.0;
-                    if state.collapsed {
-                        state.expand();
+                    .find(|i| !i.read && !state.known_visible_keys.contains(&i.key))
+                    .cloned();
+                state.known_visible_keys = items.iter().map(|i| i.key.clone()).collect();
+                state.sync_card_anims(&items);
+
+                if let Some(newest) = new_unread {
+                    let prev_unread = items.iter().filter(|i| !i.read).count().saturating_sub(1);
+                    let cur_unread = items.iter().filter(|i| !i.read).count();
+                    state.peek_item_key = Some(newest.key.clone());
+                    if state.view == ViewState::Expanded {
+                        state.scroll_y = 0.0;
+                        state.scroll_target_y = 0.0;
+                        if !state.reduced_motion {
+                            if let Some(a) = state.card_anims.get_mut(&newest.key) {
+                                a.slot_reveal_start = Some(Instant::now());
+                            }
+                        }
+                        state.trigger_header_count_tick(prev_unread, cur_unread);
+                        state.sync_anim_timer();
+                        state.render_and_present();
+                    } else {
+                        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                        state.transition_to(ViewState::Peek, false, true, None);
+                    }
+                } else {
+                    if !state.busy_lock
+                        && state.view == ViewState::Standby
+                        && !items.iter().any(|i| !i.read)
+                    {
+                        state.collapse_standby_to_silent();
+                    } else {
+                        state.render_and_present();
                     }
                 }
-                state.request_repaint();
             }
             LRESULT(0)
         }
         WM_APP_SHOW_WINDOW => {
             if !ptr.is_null() {
-                let state = &mut *ptr;
-                state.ensure_on_screen();
-                if state.collapsed {
-                    state.expand();
-                }
-            }
-            let _ = ShowWindow(hwnd, SW_SHOW);
-            if !ptr.is_null() {
-                (*ptr).request_repaint();
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                (*ptr).transition_to(ViewState::Expanded, false, true, None);
             }
             LRESULT(0)
         }
@@ -2972,9 +6206,9 @@ unsafe extern "system" fn wnd_proc(
             if !ptr.is_null() {
                 let evt = (lparam.0 & 0xFFFF) as u32;
                 if evt == WM_LBUTTONUP {
-                    (*ptr).toggle_visibility();
+                    (*ptr).toggle_from_tray();
                 } else if evt == WM_RBUTTONUP {
-                    (*ptr).show_tray_menu();
+                    (*ptr).show_context_menu();
                 }
             }
             LRESULT(0)
@@ -2994,6 +6228,7 @@ unsafe extern "system" fn wnd_proc(
                 let _ = KillTimer(hwnd, TIMER_REFRESH_TIME);
                 let _ = KillTimer(hwnd, TIMER_HIDE_TOAST);
                 let _ = KillTimer(hwnd, TIMER_DISPLAY_CHANGE);
+                let _ = KillTimer(hwnd, TIMER_ANIM);
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 drop(Box::from_raw(ptr));
             }
@@ -3027,30 +6262,21 @@ pub fn run(
         };
         RegisterClassW(&wc);
 
-        let fallback = default_secondary_right_rect();
-        let (x, y, w, h) = match (config.x, config.y, config.width, config.height) {
-            (Some(cx), Some(cy), Some(cw), Some(ch))
-                if cw >= 180 && ch >= 200 && rect_intersects_any_monitor(cx, cy, cw, ch) =>
-            {
-                (cx, cy, cw, ch)
-            }
-            _ => (fallback.x, fallback.y, fallback.width, fallback.height),
-        };
-
-        let mut ex_style = WS_EX_TOOLWINDOW;
+        let mut ex_style = WS_EX_LAYERED | WS_EX_TOOLWINDOW;
         if config.topmost {
             ex_style |= WS_EX_TOPMOST;
         }
 
+        // Create initially hidden; first UpdateLayeredWindow paints exact pixels before reveal.
         let hwnd = CreateWindowExW(
             ex_style,
             WINDOW_CLASS_NAME,
             w!("反重力通知"),
             WS_POPUP | WS_CLIPCHILDREN,
-            x,
-            y,
-            w,
-            h,
+            0,
+            0,
+            10,
+            10,
             None,
             None,
             hinstance,
@@ -3058,20 +6284,12 @@ pub fn run(
         )
         .expect("create window");
 
-        // Pure borderless AK/UI silhouette: no non-client frame, sharp corners, crisp border.
         let corner = DWMWCP_DONOTROUND;
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE,
             &corner as *const _ as *const _,
             std::mem::size_of_val(&corner) as u32,
-        );
-        let dark: i32 = 0;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &dark as *const _ as *const _,
-            std::mem::size_of_val(&dark) as u32,
         );
         const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE;
         let _ = DwmSetWindowAttribute(
@@ -3081,41 +6299,20 @@ pub fn run(
             std::mem::size_of_val(&DWMWA_COLOR_NONE) as u32,
         );
 
-        let eff_dpi = effective_dpi_for_window(hwnd);
-        let mut state = Box::new(AppState::new(
+        let state = Box::new(AppState::new(
             hwnd,
-            eff_dpi,
             config,
             shared.clone(),
             force_refresh.clone(),
             stop_flag.clone(),
             tray_icon,
         ));
-        state.expanded_height_px = h;
-        state.sync_known_visible_keys();
-        state.on_secondary = is_rect_on_secondary_monitor(x, y, w, h);
-        state.saved_secondary_rect = if state.on_secondary {
-            Some((x, y, w, h))
-        } else {
-            None
-        };
         state.add_tray_icon();
         let raw_ptr = Box::into_raw(state);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_ptr as isize);
 
-        let _ = SetWindowPos(
-            hwnd,
-            if (*raw_ptr).config.topmost {
-                HWND_TOPMOST
-            } else {
-                HWND_NOTOPMOST
-            },
-            x,
-            y,
-            w,
-            h,
-            SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-        );
+        (*raw_ptr).render_and_present();
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         let _ = SetTimer(hwnd, TIMER_REFRESH_TIME, 30_000, None);
 
         let shared_for_ann = shared.clone();
@@ -3130,5 +6327,45 @@ pub fn run(
         }
 
         hwnd
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrollbar_thumb_handles_small_and_degenerate_heights_without_panic() {
+        for &list_h in &[0.0f32, 10.0, 12.0, 15.0, 20.0, 24.0, 28.0, 31.9, 32.0, 200.0] {
+            let res = compute_scrollbar_thumb(94.0, list_h, 1000.0, 50.0, 500.0);
+            if list_h <= 12.0 {
+                assert_eq!(res, None, "expected None for list_h={list_h}");
+            } else {
+                let (top, thumb_h) = res.expect("expected Some thumb");
+                let track_h = (list_h - 8.0).max(4.0);
+                assert!(thumb_h > 0.0 && thumb_h <= track_h);
+                assert!(top >= 98.0 && top + thumb_h <= 98.0 + track_h + 0.001);
+            }
+        }
+
+        assert_eq!(compute_scrollbar_thumb(94.0, f32::NAN, 1000.0, 0.0, 500.0), None);
+        assert_eq!(compute_scrollbar_thumb(94.0, 200.0, f32::NAN, 0.0, 500.0), None);
+        assert_eq!(compute_scrollbar_thumb(94.0, 200.0, 1000.0, f32::NAN, 500.0), None);
+        assert_eq!(compute_scrollbar_thumb(94.0, 200.0, 1000.0, 0.0, f32::NAN), None);
+        assert_eq!(compute_scrollbar_thumb(94.0, 200.0, 1000.0, 0.0, 0.5), None);
+        assert_eq!(compute_scrollbar_thumb(94.0, 200.0, 0.0, 0.0, 500.0), None);
+    }
+
+    #[test]
+    fn click_targets_match_handles_exact_and_silent_standby_transition() {
+        assert!(!click_targets_match(HitTarget::None, HitTarget::None));
+        assert!(!click_targets_match(HitTarget::None, HitTarget::Standby));
+        assert!(!click_targets_match(HitTarget::Standby, HitTarget::None));
+        assert!(click_targets_match(HitTarget::Silent, HitTarget::Silent));
+        assert!(click_targets_match(HitTarget::Standby, HitTarget::Standby));
+        assert!(click_targets_match(HitTarget::Silent, HitTarget::Standby));
+        assert!(click_targets_match(HitTarget::Standby, HitTarget::Silent));
+        assert!(click_targets_match(HitTarget::ExpHeader, HitTarget::ExpHeader));
+        assert!(!click_targets_match(HitTarget::PeekBody, HitTarget::PeekClose));
     }
 }

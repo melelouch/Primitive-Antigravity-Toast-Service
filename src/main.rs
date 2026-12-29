@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod anim;
 mod model;
 mod transcript;
 mod ui;
@@ -18,21 +19,36 @@ fn run_check() -> i32 {
     unsafe {
         let _ = AttachConsole(ATTACH_PARENT_PROCESS);
     }
-    let placement = win_util::default_secondary_right_rect();
+    let cfg = load_config();
+    let mon = win_util::target_dock_monitor(true);
+    let eff_dpi = win_util::compute_effective_dpi_for_monitor(mon.work, mon.dpi);
+    let dims = anim::dims_for_edge(cfg.dock_edge);
+    let (dock_rc, fx_side) = win_util::compute_docked_shell_rect(
+        mon.work,
+        eff_dpi,
+        cfg.dock_edge,
+        cfg.dock_offset_dip,
+        dims.expanded_w,
+        dims.expanded_h,
+        dims.expanded_w,
+        dims.expanded_h,
+    );
     println!(
-        "Target monitor: {} | rect=({}, {}, {}x{}) | dpi={} | eff_dpi={:.1} ({:.2}x)",
-        if placement.is_secondary {
+        "Target monitor: {} | dock={:?} ({:?}) | rect=({}, {}, {}x{}) | dpi={} | eff_dpi={:.1} ({:.2}x)",
+        if !mon.is_primary {
             "secondary"
         } else {
             "primary (fallback)"
         },
-        placement.x,
-        placement.y,
-        placement.width,
-        placement.height,
-        placement.dpi,
-        placement.eff_dpi,
-        placement.eff_dpi / 96.0
+        cfg.dock_edge,
+        fx_side,
+        dock_rc.left,
+        dock_rc.top,
+        dock_rc.right - dock_rc.left,
+        dock_rc.bottom - dock_rc.top,
+        mon.dpi,
+        eff_dpi,
+        eff_dpi / 96.0
     );
 
     match wpn::fetch_notifications() {
@@ -88,7 +104,37 @@ fn run_check() -> i32 {
     }
 }
 
+fn install_panic_hook() {
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f %:z");
+        let pid = std::process::id();
+        let thread = std::thread::current();
+        let thread_name = thread.name().unwrap_or("<unnamed>");
+        let thread_id = thread.id();
+        let location = match info.location() {
+            Some(loc) => format!("{}:{}:{}", loc.file(), loc.line(), loc.column()),
+            None => "<unknown>".to_string(),
+        };
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "<non-string panic payload>".to_string()
+        };
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        let entry = format!(
+            "[{ts}] PANIC pid={pid} thread={thread_name} ({thread_id:?}) at {location}\n  message: {payload}\n  backtrace:\n{backtrace}\n"
+        );
+        model::append_crash_log(&entry);
+        prev_hook(info);
+    }));
+}
+
 fn main() {
+    install_panic_hook();
+
     if std::env::args().any(|a| a == "--check") {
         let code = run_check();
         std::process::exit(code);

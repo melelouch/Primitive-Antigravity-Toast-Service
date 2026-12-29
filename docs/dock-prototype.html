@@ -1,0 +1,4514 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-reduced-motion="false">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>agy-notif-bar · 四向贴边 AK/UI 交互原型 (1112×834)</title>
+<style>
+  /* =====================================================================
+   *  AK/UI Light-Paper Tactical Tokens (docs/ak-ui-spec.md & ak-ui.yyj.moe)
+   * ===================================================================== */
+  :root {
+    --ak-canvas: #E9EBE7;
+    --ak-paper: #F3F4EF;
+    --ak-paper-bright: #F6F7F3;
+    --ak-paper-caution: #FFF9DC;
+    --ak-paper-caution-meta: #FFF5C2;
+    --ak-recessed: #E1E4DF;
+    --ak-read-bg: #E2E5E0;
+    --ak-read-text: #61696F;
+    --ak-graphite: #1D2126;
+    --ak-graphite-soft: #282E35;
+    --ak-ink: #111315;
+    --ak-outline: #262C33;
+    --ak-outline-caution: #B58E00;
+    --ak-hairline: #AEB4AF;
+    --ak-hairline-soft: #C3C8C3;
+    --ak-grid-line: rgba(17, 19, 21, 0.068);
+
+    --ak-text: #171A1D;
+    --ak-body: #41494E;
+    --ak-meta: #525B61;
+
+    --ak-yellow: #FFD802;
+    --ak-yellow-border: #B89000;
+    --ak-yellow-text: #7A6300;
+    --ak-blue: #0098DC;
+    --ak-blue-paper: #0073A1;
+    --ak-blue-bright: #22BBFF;
+    --ak-orange: #F6540E;
+    --ak-green: #3DB870;
+    --ak-gray: #8C949A;
+
+    /* Three-tier AK/UI font contract (command serif reserved for panel title only) */
+    --ak-font-command: "Noto Serif SC", "Source Han Serif SC", "Microsoft YaHei UI", serif;
+    --ak-font-sans: "Microsoft YaHei UI", "Noto Sans SC", "Segoe UI", system-ui, sans-serif;
+    --ak-font-mono: "Consolas", "Cascadia Mono", "SFMono-Regular", monospace;
+
+    /* Exact AK/UI Motion Curves */
+    --ease-op: cubic-bezier(0.16, 1, 0.3, 1);        /* heavy expo ease-out (--op-ease) */
+    --ease-standard: cubic-bezier(0.2, 0, 0, 1);     /* crisp exit / micro-controls */
+    --ease-emph: cubic-bezier(0.2, 0.8, 0.2, 1);     /* signal bars, sheen, reticles */
+    --ease-overlay: cubic-bezier(0.22, 1, 0.36, 1);  /* notice, slot reveal */
+    --ease-shutter: cubic-bezier(0.7, 0, 0.3, 1);    /* whip S-curve shutter blade */
+
+    --stage-scale: 1;
+    --motion-scale: 1;
+    --sh-off: 6px;
+    --shell-signal: var(--ak-yellow);
+    --shell-signal-text: var(--ak-yellow-text);
+    --shell-outline-color: var(--ak-outline);
+    --shutter-edge: var(--ak-yellow);
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #14171A;
+    color: #E8ECEF;
+    font-family: var(--ak-font-sans);
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  .mono {
+    font-family: var(--ak-font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* =====================================================================
+   *  External Prototype Control Bench (outside 1112×834 monitor frame)
+   * ===================================================================== */
+  .bench-header {
+    background: #1A1E22;
+    border-bottom: 1px solid #30373E;
+    padding: 10px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    position: sticky;
+    top: 0;
+    z-index: 200;
+  }
+
+  .bench-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 14px;
+  }
+
+  .bench-brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-right: 6px;
+  }
+
+  .bench-badge {
+    background: var(--ak-yellow);
+    color: var(--ak-ink);
+    font-family: var(--ak-font-mono);
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.1em;
+    padding: 3px 8px 3px 6px;
+    clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%);
+  }
+
+  .bench-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #F3F4EF;
+    letter-spacing: 0.02em;
+  }
+
+  .ctrl-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: #121518;
+    border: 1px solid #2C333A;
+    padding: 3px;
+  }
+
+  .ctrl-label {
+    font-family: var(--ak-font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    color: #8D97A0;
+    letter-spacing: 0.08em;
+    padding: 0 5px 0 4px;
+    user-select: none;
+  }
+
+  .ctrl-btn {
+    appearance: none;
+    border: 1px solid transparent;
+    background: #20252A;
+    color: #C7CFD6;
+    font-family: var(--ak-font-sans);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 8px;
+    cursor: pointer;
+    transition: background 120ms var(--ease-standard), color 120ms var(--ease-standard), border-color 120ms var(--ease-standard);
+    line-height: 1.3;
+    white-space: nowrap;
+  }
+
+  .ctrl-btn:hover {
+    background: #2B3239;
+    color: #FFFFFF;
+  }
+
+  .ctrl-btn.active {
+    background: var(--ak-yellow);
+    color: var(--ak-ink);
+    font-weight: 700;
+  }
+
+  .ctrl-btn.active-blue {
+    background: var(--ak-blue);
+    color: #FFFFFF;
+    font-weight: 700;
+  }
+
+  .ctrl-btn.accent-yellow {
+    border-color: rgba(255, 216, 2, 0.45);
+    color: #FFE44D;
+  }
+  .ctrl-btn.accent-yellow:hover {
+    background: #FFD802;
+    color: #111315;
+  }
+
+  .ctrl-btn.accent-blue {
+    border-color: rgba(0, 152, 220, 0.55);
+    color: #5CD0FF;
+  }
+  .ctrl-btn.accent-blue:hover {
+    background: #0098DC;
+    color: #FFFFFF;
+  }
+
+  .ctrl-select {
+    background: #20252A;
+    color: #E8ECEF;
+    border: 1px solid #384048;
+    font-family: var(--ak-font-mono);
+    font-size: 11px;
+    padding: 2px 5px;
+    cursor: pointer;
+  }
+
+  .telemetry-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 18px;
+    padding-top: 6px;
+    border-top: 1px solid #262C32;
+    font-family: var(--ak-font-mono);
+    font-size: 11px;
+    color: #A5B0B9;
+  }
+
+  .tele-item strong {
+    color: #F3F4EF;
+    font-weight: 700;
+  }
+
+  .tele-engine {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 1px 7px;
+    background: #121518;
+    border: 1px solid #2D353C;
+  }
+
+  .tele-dot {
+    width: 6px;
+    height: 6px;
+    background: var(--ak-green);
+    display: inline-block;
+  }
+
+  .tele-engine.is-active {
+    border-color: rgba(255, 216, 2, 0.65);
+    color: #FFD802;
+  }
+
+  .tele-engine.is-active .tele-dot {
+    background: var(--ak-yellow);
+  }
+
+  .tele-log {
+    color: #67D2FF;
+    margin-left: auto;
+    max-width: 480px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* =====================================================================
+   *  Monitor Viewport Wrapper & Simulated 1112×834 Secondary Screen
+   * ===================================================================== */
+  .stage-viewport {
+    padding: 14px 18px 28px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+  }
+
+  .stage-scaler {
+    transform-origin: top center;
+    transform: scale(var(--stage-scale));
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .seam-indicator {
+    width: 1112px;
+    height: 22px;
+    background:
+      repeating-linear-gradient(-45deg, rgba(255, 216, 2, 0.14) 0 6px, transparent 6px 12px),
+      #1C2126;
+    border: 1px solid #39424B;
+    border-bottom: 2px dashed rgba(255, 216, 2, 0.65);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 12px;
+    font-family: var(--ak-font-mono);
+    font-size: 10px;
+    color: #D2DAE1;
+    letter-spacing: 0.06em;
+    user-select: none;
+  }
+
+  .seam-indicator span.warn {
+    color: #FFD802;
+    font-weight: 700;
+  }
+
+  .monitor-frame {
+    width: 1112px;
+    height: 834px;
+    position: relative;
+    overflow: hidden;
+    border: 1px solid #3C4650;
+    border-top: none;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
+    user-select: none;
+  }
+
+  .desktop-work {
+    width: 1112px;
+    height: 786px;
+    position: relative;
+    overflow: hidden;
+    background:
+      radial-gradient(circle at 18% 24%, rgba(0, 122, 168, 0.22), transparent 45%),
+      radial-gradient(circle at 82% 70%, rgba(36, 48, 60, 0.55), transparent 52%),
+      linear-gradient(135deg, #1E252D 0%, #151A20 55%, #11151A 100%);
+    transition: background 240ms var(--ease-standard);
+  }
+
+  .desktop-work::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image:
+      linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+    background-size: 48px 48px;
+    pointer-events: none;
+  }
+
+  .monitor-frame[data-bg="light"] .desktop-work {
+    background: linear-gradient(180deg, #F5F6F4 0%, #ECEEEA 100%);
+  }
+
+  .monitor-frame[data-bg="light"] .desktop-work::before {
+    background-image:
+      linear-gradient(rgba(17, 19, 21, 0.04) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(17, 19, 21, 0.04) 1px, transparent 1px);
+  }
+
+  .mock-app-window {
+    position: absolute;
+    left: 44px;
+    top: 48px;
+    width: 610px;
+    height: 410px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(16, 20, 24, 0.42);
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .monitor-frame[data-bg="light"] .mock-app-window {
+    border-color: rgba(17, 19, 21, 0.12);
+    background: rgba(255, 255, 255, 0.78);
+  }
+
+  .mock-win-bar {
+    height: 28px;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    font-family: var(--ak-font-mono);
+    font-size: 10px;
+    color: rgba(232, 236, 239, 0.48);
+  }
+
+  .monitor-frame[data-bg="light"] .mock-win-bar {
+    border-bottom-color: rgba(17, 19, 21, 0.08);
+    color: rgba(23, 26, 29, 0.52);
+  }
+
+  .mock-win-body {
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    color: rgba(232, 236, 239, 0.34);
+    font-size: 12px;
+  }
+
+  .monitor-frame[data-bg="light"] .mock-win-body {
+    color: rgba(23, 26, 29, 0.38);
+  }
+
+  .mock-line {
+    height: 9px;
+    background: currentColor;
+    opacity: 0.22;
+  }
+
+  .desktop-hint {
+    position: absolute;
+    left: 44px;
+    bottom: 22px;
+    font-family: var(--ak-font-mono);
+    font-size: 10px;
+    color: rgba(232, 236, 239, 0.42);
+    letter-spacing: 0.05em;
+    pointer-events: none;
+  }
+
+  .monitor-frame[data-bg="light"] .desktop-hint {
+    color: rgba(23, 26, 29, 0.48);
+  }
+
+  .jump-banner {
+    position: absolute;
+    left: 44px;
+    top: 486px;
+    min-width: 320px;
+    max-width: 520px;
+    background: var(--ak-graphite);
+    color: #F3F4EF;
+    border-left: 4px solid var(--ak-yellow);
+    clip-path: polygon(0 0, 0 0, 0 100%, 0 100%);
+    padding: 9px 20px 9px 12px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 160ms var(--ease-standard), clip-path 260ms var(--ease-op);
+    z-index: 40;
+  }
+
+  .jump-banner.visible {
+    opacity: 1;
+    clip-path: polygon(0 0, 100% 0, calc(100% - 14px) 100%, 0 100%);
+  }
+
+  .jump-banner-tag {
+    font-family: var(--ak-font-mono);
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.1em;
+    color: var(--ak-yellow);
+    white-space: nowrap;
+  }
+
+  .jump-banner-text {
+    font-size: 12px;
+    font-weight: 600;
+    color: #F3F4EF;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .win-taskbar {
+    width: 1112px;
+    height: 48px;
+    background: rgba(22, 26, 30, 0.94);
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 14px;
+    position: relative;
+    z-index: 30;
+  }
+
+  .taskbar-center {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0 auto;
+    padding-left: 86px;
+  }
+
+  .tb-icon {
+    width: 30px;
+    height: 30px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    color: #CFD6DC;
+    font-family: var(--ak-font-mono);
+    font-size: 11px;
+    font-weight: 700;
+  }
+
+  .tb-icon.active {
+    border-bottom: 2px solid var(--ak-blue);
+    background: rgba(255, 255, 255, 0.1);
+  }
+
+  .taskbar-tray {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-family: var(--ak-font-mono);
+    font-size: 11px;
+    color: #D2DAE1;
+  }
+
+  .tray-app-btn {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 1px solid rgba(255, 216, 2, 0.55);
+    background: var(--ak-graphite);
+    color: var(--ak-yellow);
+    font-family: var(--ak-font-mono);
+    font-size: 10px;
+    font-weight: 800;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    clip-path: polygon(0 0, calc(100% - 5px) 0, 100% 5px, 100% 100%, 0 100%);
+  }
+
+  .tray-app-btn:hover {
+    background: var(--ak-yellow);
+    color: var(--ak-ink);
+  }
+
+  .tray-clock {
+    text-align: right;
+    line-height: 1.2;
+    font-size: 10px;
+    color: #C7CFD6;
+  }
+
+  /* =====================================================================
+   *  Single Morphing Shell (#ak-shell-wrap)
+   *  Always bolted flush to docked wall at opacity: 1 (zero blink/detach)
+   *  Asymmetric single-corner 45° AK/UI chamfer per dock edge
+   * ===================================================================== */
+  #ak-shell-wrap {
+    position: absolute;
+    z-index: 60;
+    overflow: visible;
+    --sh-off: 6px;
+    transition:
+      width calc(360ms * var(--motion-scale)) var(--ease-op),
+      height calc(360ms * var(--motion-scale)) var(--ease-op),
+      transform calc(180ms * var(--motion-scale)) var(--ease-emph),
+      opacity calc(180ms * var(--motion-scale)) var(--ease-standard);
+    will-change: width, height, transform;
+  }
+
+  /* Docked-edge-flush 0-blur hard offset shadow (no bezel notch/gap) */
+  #ak-shell-wrap::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    pointer-events: none;
+    background: rgba(17, 19, 21, 0.28);
+    clip-path: var(--shell-clip);
+    transition: background calc(180ms * var(--motion-scale)) var(--ease-standard);
+  }
+  .monitor-frame[data-bg="light"] #ak-shell-wrap::before {
+    background: rgba(17, 19, 21, 0.18);
+  }
+
+  #ak-shell-wrap.is-waking {
+    transition:
+      width calc(250ms * var(--motion-scale)) var(--ease-op),
+      height calc(250ms * var(--motion-scale)) var(--ease-op),
+      transform calc(180ms * var(--motion-scale)) var(--ease-emph),
+      opacity calc(180ms * var(--motion-scale)) var(--ease-standard);
+  }
+
+  #ak-shell-wrap.is-collapsing {
+    transition:
+      width calc(230ms * var(--motion-scale)) var(--ease-op),
+      height calc(230ms * var(--motion-scale)) var(--ease-op),
+      transform calc(180ms * var(--motion-scale)) var(--ease-standard),
+      opacity calc(180ms * var(--motion-scale)) var(--ease-standard);
+  }
+
+  #ak-shell-wrap.no-morph {
+    transition: none !important;
+  }
+
+  /* Exact integer 2px border inset -> diagonal chamfer offset: 0.586 * 2 = 1.17px ≈ 1.2px */
+  #ak-shell-wrap[data-dock="right"] {
+    right: 0;
+    top: 164px;
+    --shell-clip: polygon(14px 0, 100% 0, 100% 100%, 0 100%, 0 14px);
+    --shell-clip-inner: polygon(12.8px 0, 100% 0, 100% 100%, 0 100%, 0 12.8px);
+  }
+  #ak-shell-wrap[data-dock="right"]::before {
+    top: var(--sh-off, 6px);
+    bottom: calc(var(--sh-off, 6px) * -1);
+    left: calc(var(--sh-off, 6px) * -1);
+    right: 0;
+  }
+
+  #ak-shell-wrap[data-dock="left"] {
+    left: 0;
+    top: 164px;
+    --shell-clip: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%);
+    --shell-clip-inner: polygon(0 0, calc(100% - 12.8px) 0, 100% 12.8px, 100% 100%, 0 100%);
+  }
+  #ak-shell-wrap[data-dock="left"]::before {
+    top: var(--sh-off, 6px);
+    bottom: calc(var(--sh-off, 6px) * -1);
+    left: 0;
+    right: calc(var(--sh-off, 6px) * -1);
+  }
+
+  #ak-shell-wrap[data-dock="top"] {
+    top: 0;
+    right: 24px;
+    --shell-clip: polygon(0 0, 100% 0, 100% 100%, 14px 100%, 0 calc(100% - 14px));
+    --shell-clip-inner: polygon(0 0, 100% 0, 100% 100%, 12.8px 100%, 0 calc(100% - 12.8px));
+  }
+  #ak-shell-wrap[data-dock="top"]::before {
+    top: 0;
+    bottom: calc(var(--sh-off, 6px) * -1);
+    left: calc(var(--sh-off, 6px) * -0.85);
+    right: calc(var(--sh-off, 6px) * 0.85);
+  }
+
+  #ak-shell-wrap[data-dock="bottom"] {
+    bottom: 0;
+    right: 24px;
+    --shell-clip: polygon(14px 0, 100% 0, 100% 100%, 0 100%, 0 14px);
+    --shell-clip-inner: polygon(12.8px 0, 100% 0, 100% 100%, 0 100%, 0 12.8px);
+  }
+  #ak-shell-wrap[data-dock="bottom"]::before {
+    top: calc(var(--sh-off, 6px) * -1);
+    bottom: 0;
+    left: calc(var(--sh-off, 6px) * -0.85);
+    right: calc(var(--sh-off, 6px) * 0.85);
+  }
+
+  /* Silent state: crisp 0px chamfer hardware strip */
+  #ak-shell-wrap[data-state="silent"] {
+    opacity: 0.84;
+    --sh-off: 2px;
+    --shell-clip: polygon(0 0, 100% 0, 100% 100%, 0 100%);
+    --shell-clip-inner: polygon(0 0, 100% 0, 100% 100%, 0 100%);
+  }
+  #ak-shell-wrap[data-state="silent"]:hover { opacity: 1; }
+
+  /* Standby state: single 8px asymmetric chamfer on leading protruding corner */
+  #ak-shell-wrap[data-dock="right"][data-state="standby"] {
+    --sh-off: 4px;
+    --shell-clip: polygon(8px 0, 100% 0, 100% 100%, 0 100%, 0 8px);
+    --shell-clip-inner: polygon(6.8px 0, 100% 0, 100% 100%, 0 100%, 0 6.8px);
+  }
+  #ak-shell-wrap[data-dock="left"][data-state="standby"] {
+    --sh-off: 4px;
+    --shell-clip: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%);
+    --shell-clip-inner: polygon(0 0, calc(100% - 6.8px) 0, 100% 6.8px, 100% 100%, 0 100%);
+  }
+  #ak-shell-wrap[data-dock="top"][data-state="standby"] {
+    --sh-off: 4px;
+    --shell-clip: polygon(0 0, 100% 0, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+    --shell-clip-inner: polygon(0 0, 100% 0, 100% 100%, 6.8px 100%, 0 calc(100% - 6.8px));
+  }
+  #ak-shell-wrap[data-dock="bottom"][data-state="standby"] {
+    --sh-off: 4px;
+    --shell-clip: polygon(8px 0, 100% 0, 100% 100%, 0 100%, 0 8px);
+    --shell-clip-inner: polygon(6.8px 0, 100% 0, 100% 100%, 0 100%, 0 6.8px);
+  }
+
+  /* Semantic shell polarity + shutter leading edge color */
+  #ak-shell-wrap[data-tone="caution"] {
+    --shell-signal: var(--ak-yellow);
+    --shell-signal-text: var(--ak-yellow-text);
+    --shell-outline-color: var(--ak-outline-caution);
+    --shutter-edge: var(--ak-yellow);
+  }
+  #ak-shell-wrap[data-tone="unread"] {
+    --shell-signal: var(--ak-blue);
+    --shell-signal-text: var(--ak-blue-paper);
+    --shell-outline-color: var(--ak-outline);
+    --shutter-edge: var(--ak-blue-bright);
+  }
+  #ak-shell-wrap[data-tone="standby"] {
+    --shell-signal: var(--ak-gray);
+    --shell-signal-text: #525B61;
+    --shell-outline-color: var(--ak-outline);
+    --shutter-edge: var(--ak-orange);
+  }
+
+  /* Keep outer shell rock-steady on hover so bottom/edge expand never jolts */
+
+  /* Layer 2: outer border polygon (2px protruding crisp structural edge) */
+  #ak-shell-border {
+    position: absolute;
+    inset: 0;
+    background: var(--shell-outline-color);
+    clip-path: var(--shell-clip);
+    transition: background 180ms var(--ease-standard);
+  }
+
+  /* Layer 3: inner body polygon (2px inset on protruding sides, 0 on docked wall) */
+  #ak-shell-body {
+    position: absolute;
+    inset: 2px;
+    background: var(--ak-canvas);
+    clip-path: var(--shell-clip-inner);
+    overflow: hidden;
+  }
+
+  #ak-shell-wrap[data-dock="right"] #ak-shell-body  { right: 0; }
+  #ak-shell-wrap[data-dock="left"] #ak-shell-body   { left: 0; }
+  #ak-shell-wrap[data-dock="top"] #ak-shell-body    { top: 0; }
+  #ak-shell-wrap[data-dock="bottom"] #ak-shell-body { bottom: 0; }
+
+  /* =====================================================================
+   *  Layer 4: Outset Calibration Lock Frame (op-lock semantics)
+   * ===================================================================== */
+  #ak-calib-reticles {
+    position: absolute;
+    inset: -7px;
+    pointer-events: none;
+    opacity: 0;
+    transform: scale(1.24);
+    border: 1px solid color-mix(in srgb, var(--shell-signal) 48%, transparent);
+    z-index: 80;
+  }
+
+  #ak-calib-reticles span {
+    position: absolute;
+    width: 12px;
+    height: 12px;
+    border-color: var(--shell-signal);
+    border-style: solid;
+    border-width: 0;
+  }
+  #ak-calib-reticles .r-tl { top: -1px; left: -1px; border-top-width: 2px; border-left-width: 2px; }
+  #ak-calib-reticles .r-tr { top: -1px; right: -1px; border-top-width: 2px; border-right-width: 2px; }
+  #ak-calib-reticles .r-bl { bottom: -1px; left: -1px; border-bottom-width: 2px; border-left-width: 2px; }
+  #ak-calib-reticles .r-br { bottom: -1px; right: -1px; border-bottom-width: 2px; border-right-width: 2px; }
+
+  #ak-calib-reticles.play-lock {
+    animation: calib-lock-expand calc(520ms * var(--motion-scale)) var(--ease-op) calc(80ms * var(--motion-scale)) both;
+  }
+
+  @keyframes calib-lock-expand {
+    0%   { opacity: 0; transform: scale(1.24); }
+    42%  { opacity: 1; transform: scale(1.0); }
+    78%  { opacity: 1; transform: scale(1.0); }
+    100% { opacity: 0; transform: scale(1.0); }
+  }
+
+  #ak-calib-reticles.play-jump-lock {
+    animation: calib-lock-hold calc(260ms * var(--motion-scale)) var(--ease-op) both;
+  }
+
+  @keyframes calib-lock-hold {
+    0%   { opacity: 0; transform: scale(1.22); }
+    100% { opacity: 1; transform: scale(1.0); }
+  }
+
+  /* =====================================================================
+   *  White Parallelogram Shutter Stage & Accent-Stroked Sweep Blade
+   *  Pinned to docked anchor corner so it never drifts/stretches on morph
+   * ===================================================================== */
+  .ak-shutter-stage {
+    position: absolute;
+    pointer-events: none;
+    z-index: 70;
+    overflow: hidden;
+  }
+
+  #ak-shell-wrap[data-dock="right"] .ak-shutter-stage  { top: 0; right: 0; }
+  #ak-shell-wrap[data-dock="left"] .ak-shutter-stage   { top: 0; left: 0; }
+  #ak-shell-wrap[data-dock="top"] .ak-shutter-stage    { top: 0; right: 0; }
+  #ak-shell-wrap[data-dock="bottom"] .ak-shutter-stage { bottom: 0; right: 0; }
+
+  .ak-shutter {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: var(--sw-bw, 64px);
+    height: 680px;
+    margin-left: calc(var(--sw-bw, 64px) * -0.5);
+    margin-top: -340px;
+    opacity: 0;
+    pointer-events: none;
+    will-change: transform, opacity;
+    background: linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.86) 0%,
+      rgba(255, 255, 255, 0.97) 50%,
+      rgba(255, 255, 255, 0.86) 100%
+    );
+    border-left: 3px solid var(--sw-stroke, #FFD802);
+    border-right: 3px solid var(--sw-stroke, #FFD802);
+    box-shadow:
+      -1px 0 0 var(--sw-keyline, rgba(181, 142, 0, 0.62)),
+       1px 0 0 var(--sw-keyline, rgba(181, 142, 0, 0.62)),
+      inset 0 0 12px var(--sw-tint, rgba(255, 216, 2, 0.18));
+  }
+
+  .ak-shutter.is-close {
+    border-left-width: 2px;
+    border-right-width: 2px;
+  }
+
+  .ak-shutter.play-sweep {
+    animation: ak-shutter-sweep var(--sw-dur, 440ms) var(--sw-ease, cubic-bezier(0.36, 0.04, 0.22, 1)) both;
+  }
+
+  @keyframes ak-shutter-sweep {
+    0% {
+      opacity: 0;
+      transform: translate(var(--sw-x0), var(--sw-y0)) rotate(var(--sw-rot));
+    }
+    8% {
+      opacity: 1;
+    }
+    88% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 0;
+      transform: translate(var(--sw-x1), var(--sw-y1)) rotate(var(--sw-rot));
+    }
+  }
+
+  /* =====================================================================
+   *  Signal Line Wipe (unified horizontal direction driven by data-fx-side)
+   * ===================================================================== */
+  .ak-signal-wipe {
+    position: absolute;
+    pointer-events: none;
+    z-index: 65;
+    background: var(--sw-stroke, var(--shell-signal));
+    opacity: 0;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3px;
+    transform-origin: right center;
+  }
+  #ak-shell-wrap[data-dock="bottom"] .ak-signal-wipe {
+    top: auto;
+    bottom: 0;
+  }
+  #ak-shell-wrap[data-fx-side="left"] .ak-signal-wipe {
+    transform-origin: left center;
+  }
+  #ak-shell-wrap[data-fx-side="right"] .ak-signal-wipe {
+    transform-origin: right center;
+  }
+
+  .ak-signal-wipe.play-x {
+    animation: signal-wipe-x calc(380ms * var(--motion-scale)) var(--ease-emph) calc(200ms * var(--motion-scale)) both;
+  }
+  @keyframes signal-wipe-x {
+    0%   { opacity: 1; transform: scaleX(0); }
+    68%  { opacity: 1; transform: scaleX(1); }
+    100% { opacity: 0; transform: scaleX(1); }
+  }
+
+  /* =====================================================================
+   *  View Layers inside #ak-shell-body (pinned to docked edge)
+   * ===================================================================== */
+  .state-view {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity calc(110ms * var(--motion-scale)) var(--ease-standard), transform calc(125ms * var(--motion-scale)) var(--ease-standard);
+  }
+
+  .state-view.is-active {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  /* Keeps target rest view hidden while shell shrinks before clean single clip-wipe */
+  .state-view.is-pending-reveal {
+    opacity: 0 !important;
+    pointer-events: none !important;
+    transition: none !important;
+  }
+
+  #ak-shell-wrap[data-dock="right"] .state-view  { top: 0; right: 0; }
+  #ak-shell-wrap[data-dock="left"] .state-view   { top: 0; left: 0; }
+  #ak-shell-wrap[data-dock="top"] .state-view    { top: 0; right: 0; }
+  #ak-shell-wrap[data-dock="bottom"] .state-view { bottom: 0; right: 0; }
+
+  /* Brisk inner retreat toward docked wall */
+  #ak-shell-wrap[data-dock="right"] .state-view.is-retreating  { opacity: 0; transform: translateX(18px); }
+  #ak-shell-wrap[data-dock="left"] .state-view.is-retreating   { opacity: 0; transform: translateX(-18px); }
+  #ak-shell-wrap[data-dock="top"] .state-view.is-retreating    { opacity: 0; transform: translateY(-16px); }
+  #ak-shell-wrap[data-dock="bottom"] .state-view.is-retreating { opacity: 0; transform: translateY(16px); }
+
+  /* ---------------------------------------------------------------------
+   *  Hazard Stripe Pattern Helpers (crisp static diagonal) & Signal Dot
+   * --------------------------------------------------------------------- */
+  .hazard-yellow {
+    background: repeating-linear-gradient(-45deg, var(--ak-yellow) 0 4px, var(--ak-ink) 4px 8px);
+  }
+  .hazard-blue {
+    background: repeating-linear-gradient(-45deg, var(--ak-blue) 0 4px, #1B2229 4px 8px);
+  }
+  .hazard-gray {
+    background: repeating-linear-gradient(-45deg, #8B9398 0 4px, #242A30 4px 8px);
+  }
+
+  /* Mirror diagonal stripe angle on left-dock slanted bays */
+  #ak-shell-wrap[data-dock="left"] .exp-bay-hazard.hazard-yellow,
+  #ak-shell-wrap[data-dock="left"] .peek-hazard.hazard-yellow {
+    background: repeating-linear-gradient(45deg, var(--ak-yellow) 0 4px, var(--ak-ink) 4px 8px);
+  }
+  #ak-shell-wrap[data-dock="left"] .exp-bay-hazard.hazard-blue,
+  #ak-shell-wrap[data-dock="left"] .peek-hazard.hazard-blue {
+    background: repeating-linear-gradient(45deg, var(--ak-blue) 0 4px, #1B2229 4px 8px);
+  }
+  #ak-shell-wrap[data-dock="left"] .exp-bay-hazard.hazard-gray,
+  #ak-shell-wrap[data-dock="left"] .peek-hazard.hazard-gray {
+    background: repeating-linear-gradient(45deg, #8B9398 0 4px, #242A30 4px 8px);
+  }
+
+  .sig-dot {
+    width: 6px;
+    height: 6px;
+    display: inline-block;
+    flex-shrink: 0;
+    background: var(--shell-signal);
+  }
+  .sig-dot.pulse {
+    animation: ak-dot-pulse 1.8s ease-in-out infinite;
+  }
+  @keyframes ak-dot-pulse {
+    0%, 100% { opacity: 0.48; }
+    50%      { opacity: 1; }
+  }
+
+  /* ---------------------------------------------------------------------
+   *  Shared clip-path & directional wake/retract keyframes
+   * --------------------------------------------------------------------- */
+  @keyframes wipe-left-to-right { 0% { clip-path: inset(0 100% 0 0); } 100% { clip-path: inset(0 0 0 0); } }
+  @keyframes wipe-right-to-left { 0% { clip-path: inset(0 0 0 100%); } 100% { clip-path: inset(0 0 0 0); } }
+  @keyframes wipe-top-to-bottom { 0% { clip-path: inset(0 0 100% 0); } 100% { clip-path: inset(0 0 0 0); } }
+  @keyframes wipe-bottom-to-top { 0% { clip-path: inset(100% 0 0 0); } 100% { clip-path: inset(0 0 0 0); } }
+
+  @keyframes retract-to-right  { 0% { clip-path: inset(0 0 0 0); opacity: 1; } 100% { clip-path: inset(0 0 0 100%); opacity: 0.5; } }
+  @keyframes retract-to-left   { 0% { clip-path: inset(0 0 0 0); opacity: 1; } 100% { clip-path: inset(0 100% 0 0); opacity: 0.5; } }
+  @keyframes retract-to-top    { 0% { clip-path: inset(0 0 0 0); opacity: 1; } 100% { clip-path: inset(0 0 100% 0); opacity: 0.5; } }
+  @keyframes retract-to-bottom { 0% { clip-path: inset(0 0 0 0); opacity: 1; } 100% { clip-path: inset(100% 0 0 0); opacity: 0.5; } }
+
+  @keyframes wake-slide-right  { 0% { opacity: 0; transform: translateX(22px); }  100% { opacity: 1; transform: translateX(0); } }
+  @keyframes wake-slide-left   { 0% { opacity: 0; transform: translateX(-22px); } 100% { opacity: 1; transform: translateX(0); } }
+  @keyframes wake-slide-top    { 0% { opacity: 0; transform: translateY(-16px); } 100% { opacity: 1; transform: translateY(0); } }
+  @keyframes wake-slide-bottom { 0% { opacity: 0; transform: translateY(16px); }  100% { opacity: 1; transform: translateY(0); } }
+
+  /* ---------------------------------------------------------------------
+   *  STATE 1: SILENT (L/R 8×72, T/B 78×10)
+   * --------------------------------------------------------------------- */
+  .view-silent {
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--ak-paper);
+    cursor: pointer;
+    position: absolute;
+  }
+
+  .silent-spine {
+    position: absolute;
+    background: var(--ak-graphite);
+  }
+
+  .silent-ticks {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    justify-content: center;
+  }
+  .silent-ticks i {
+    display: block;
+    background: var(--ak-outline);
+    opacity: 0.65;
+  }
+
+  .silent-dwell-bar {
+    position: absolute;
+    background: var(--ak-yellow);
+    pointer-events: none;
+    transform-origin: left center;
+    transform: scaleX(0);
+    opacity: 0;
+  }
+
+  #ak-shell-wrap[data-dock="right"] .silent-spine  { top: 0; bottom: 0; right: 0; width: 3px; }
+  #ak-shell-wrap[data-dock="left"] .silent-spine   { top: 0; bottom: 0; left: 0; width: 3px; }
+  #ak-shell-wrap[data-dock="top"] .silent-spine    { top: 0; left: 0; right: 0; height: 3px; }
+  #ak-shell-wrap[data-dock="bottom"] .silent-spine { bottom: 0; left: 0; right: 0; height: 3px; }
+
+  #ak-shell-wrap[data-dock="right"] .silent-ticks,
+  #ak-shell-wrap[data-dock="left"] .silent-ticks {
+    flex-direction: column;
+    margin-right: 2px;
+  }
+  #ak-shell-wrap[data-dock="left"] .silent-ticks { margin-right: 0; margin-left: 2px; }
+  #ak-shell-wrap[data-dock="right"] .silent-ticks i,
+  #ak-shell-wrap[data-dock="left"] .silent-ticks i { width: 2px; height: 7px; }
+
+  #ak-shell-wrap[data-dock="top"] .silent-ticks,
+  #ak-shell-wrap[data-dock="bottom"] .silent-ticks {
+    flex-direction: row;
+    margin-top: 2px;
+  }
+  #ak-shell-wrap[data-dock="bottom"] .silent-ticks { margin-top: 0; margin-bottom: 2px; }
+  #ak-shell-wrap[data-dock="top"] .silent-ticks i,
+  #ak-shell-wrap[data-dock="bottom"] .silent-ticks i { width: 8px; height: 2px; }
+
+  #ak-shell-wrap[data-dock="top"] .silent-dwell-bar {
+    bottom: 0; left: 0; right: 0; height: 2px; opacity: 1;
+  }
+
+  /* ---------------------------------------------------------------------
+   *  STATE 2: STANDBY (L/R 32×122, T/B 188×28)
+   * --------------------------------------------------------------------- */
+  .view-standby {
+    background: var(--ak-paper);
+    cursor: pointer;
+    overflow: hidden;
+  }
+
+  #ak-shell-wrap[data-tone="caution"] .view-standby {
+    background: var(--ak-paper-caution);
+  }
+
+  /* Single clean directional clip-path wipe on reveal */
+  #ak-shell-wrap[data-dock="right"] .view-standby.play-wake-clip  { animation: wipe-right-to-left calc(180ms * var(--motion-scale)) var(--ease-op) both; }
+  #ak-shell-wrap[data-dock="left"] .view-standby.play-wake-clip   { animation: wipe-left-to-right calc(180ms * var(--motion-scale)) var(--ease-op) both; }
+  #ak-shell-wrap[data-dock="top"] .view-standby.play-wake-clip    { animation: wipe-top-to-bottom calc(180ms * var(--motion-scale)) var(--ease-op) both; }
+  #ak-shell-wrap[data-dock="bottom"] .view-standby.play-wake-clip { animation: wipe-bottom-to-top calc(180ms * var(--motion-scale)) var(--ease-op) both; }
+
+  /* Directional clip-path retract when returning to silent */
+  #ak-shell-wrap[data-dock="right"] .view-standby.play-retract-clip  { animation: retract-to-right calc(160ms * var(--motion-scale)) var(--ease-standard) forwards; }
+  #ak-shell-wrap[data-dock="left"] .view-standby.play-retract-clip   { animation: retract-to-left calc(160ms * var(--motion-scale)) var(--ease-standard) forwards; }
+  #ak-shell-wrap[data-dock="top"] .view-standby.play-retract-clip    { animation: retract-to-top calc(160ms * var(--motion-scale)) var(--ease-standard) forwards; }
+  #ak-shell-wrap[data-dock="bottom"] .view-standby.play-retract-clip { animation: retract-to-bottom calc(160ms * var(--motion-scale)) var(--ease-standard) forwards; }
+
+  .standby-v {
+    width: 30px;
+    height: 118px;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+  }
+
+  .standby-v-rail {
+    position: absolute;
+    top: 0; bottom: 0; width: 3px;
+    background: var(--shell-signal);
+    z-index: 2;
+  }
+  #ak-shell-wrap[data-dock="right"] .standby-v-rail { left: 0; }
+  #ak-shell-wrap[data-dock="left"] .standby-v-rail  { right: 0; }
+
+  .standby-v-hazard {
+    height: 14px;
+    width: 100%;
+    flex-shrink: 0;
+  }
+
+  .standby-v-bay {
+    height: 46px;
+    background: var(--ak-graphite);
+    color: #F3F4EF;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    clip-path: polygon(0 0, 100% 0, 100% calc(100% - 7px), 0 100%);
+    padding-bottom: 5px;
+    flex-shrink: 0;
+    position: relative;
+    overflow: hidden;
+  }
+
+  /* No-rewind 105° hover sheen on standby count bay */
+  .standby-v-bay::after,
+  .standby-h-bay::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-image: linear-gradient(105deg, transparent 36%, rgba(255, 255, 255, 0.28) 50%, transparent 64%);
+    background-size: 250% 100%;
+    background-position: 150% 0;
+    transition: background-position 0s linear 0.2s;
+  }
+  #ak-shell-wrap[data-state="standby"]:hover .standby-v-bay::after,
+  #ak-shell-wrap[data-state="standby"]:hover .standby-h-bay::after {
+    background-position: -50% 0;
+    transition: background-position 420ms var(--ease-emph);
+  }
+
+  .standby-v-count {
+    font-family: var(--ak-font-mono);
+    font-size: 14px;
+    font-weight: 800;
+    line-height: 1;
+    color: var(--shell-signal);
+  }
+  #ak-shell-wrap[data-tone="standby"] .standby-v-count { color: #D9DFE4; }
+
+  .standby-v-tag {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 0 9px 0;
+    font-family: var(--ak-font-mono);
+    color: var(--ak-text);
+    position: relative;
+  }
+  #ak-shell-wrap[data-dock="right"] .standby-v-tag { padding-left: 3px; }
+  #ak-shell-wrap[data-dock="left"] .standby-v-tag  { padding-right: 3px; }
+
+  .standby-v-code {
+    font-size: 9.5px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    color: var(--shell-signal-text);
+    line-height: 1;
+  }
+
+  .standby-chevron {
+    font-family: var(--ak-font-mono);
+    font-size: 14px;
+    font-weight: 800;
+    line-height: 1;
+    color: var(--ak-text);
+    transition: transform 160ms var(--ease-emph);
+  }
+
+  #ak-shell-wrap[data-state="standby"][data-dock="right"]:hover .standby-chevron  { transform: translateX(-2px); }
+  #ak-shell-wrap[data-state="standby"][data-dock="left"]:hover .standby-chevron   { transform: translateX(2px); }
+  #ak-shell-wrap[data-state="standby"][data-dock="top"]:hover .standby-chevron    { transform: translateY(1px); }
+  #ak-shell-wrap[data-state="standby"][data-dock="bottom"]:hover .standby-chevron { transform: translateY(-1px); }
+
+  .standby-h {
+    width: 184px;
+    height: 26px;
+    display: flex;
+    align-items: stretch;
+    position: relative;
+  }
+
+  .standby-h-rail {
+    position: absolute;
+    left: 0; right: 0; height: 3px;
+    background: var(--shell-signal);
+    z-index: 2;
+  }
+  #ak-shell-wrap[data-dock="top"] .standby-h-rail    { bottom: 0; }
+  #ak-shell-wrap[data-dock="bottom"] .standby-h-rail { top: 0; }
+
+  .standby-h-main {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 6px 0 9px;
+    min-width: 0;
+  }
+  #ak-shell-wrap[data-dock="top"] .standby-h-main    { padding-bottom: 3px; }
+  #ak-shell-wrap[data-dock="bottom"] .standby-h-main { padding-top: 3px; }
+
+  .standby-h-label {
+    font-family: var(--ak-font-mono);
+    font-size: 9.5px;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    color: var(--shell-signal-text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .standby-h-bay {
+    width: 62px;
+    background: var(--ak-graphite);
+    color: #F3F4EF;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
+    padding-right: 13px;
+    padding-left: 11px;
+    clip-path: polygon(9px 0, 100% 0, 100% 100%, 0 100%);
+    position: relative;
+    flex-shrink: 0;
+    overflow: hidden;
+  }
+
+  .standby-h-count {
+    font-family: var(--ak-font-mono);
+    font-size: 12px;
+    font-weight: 800;
+    color: var(--shell-signal);
+  }
+  #ak-shell-wrap[data-tone="standby"] .standby-h-count { color: #D9DFE4; }
+
+  .standby-h-bay .standby-chevron {
+    color: #F3F4EF;
+    font-size: 12px;
+  }
+
+  .standby-h-hazard {
+    position: absolute;
+    top: 0; right: 0; width: 10px; height: 100%;
+  }
+
+  /* ---------------------------------------------------------------------
+   *  STATE 3: PEEK BANNER (L/R 276×auto, T/B 294×auto)
+   * --------------------------------------------------------------------- */
+  .view-peek {
+    display: flex;
+    flex-direction: column;
+    background:
+      linear-gradient(var(--ak-grid-line) 1px, transparent 1px),
+      linear-gradient(90deg, var(--ak-grid-line) 1px, transparent 1px),
+      var(--ak-paper-bright);
+    background-size: 20px 20px;
+    position: relative;
+    transform: translateZ(0);
+    backface-visibility: hidden;
+  }
+
+  #ak-shell-wrap[data-dock="right"] .view-peek,
+  #ak-shell-wrap[data-dock="left"] .view-peek { width: 274px; }
+  #ak-shell-wrap[data-dock="top"] .view-peek,
+  #ak-shell-wrap[data-dock="bottom"] .view-peek { width: 290px; }
+
+  #ak-shell-wrap[data-tone="caution"] .view-peek {
+    background-color: var(--ak-paper-caution);
+  }
+
+  /* Staged wake choreography on Peek (unified via data-fx-side) */
+  .view-peek.play-wake .peek-hazard {
+    animation: wipe-right-to-left calc(280ms * var(--motion-scale)) var(--ease-op) calc(100ms * var(--motion-scale)) both;
+  }
+  .view-peek.play-wake .peek-body-content {
+    animation: wake-slide-right calc(340ms * var(--motion-scale)) var(--ease-op) calc(130ms * var(--motion-scale)) both;
+  }
+  .view-peek.play-wake .peek-progress-track {
+    animation: wipe-right-to-left calc(400ms * var(--motion-scale)) var(--ease-emph) calc(200ms * var(--motion-scale)) both;
+  }
+  #ak-shell-wrap[data-fx-side="left"] .view-peek.play-wake .peek-hazard {
+    animation-name: wipe-left-to-right;
+  }
+  #ak-shell-wrap[data-fx-side="left"] .view-peek.play-wake .peek-body-content {
+    animation-name: wake-slide-left;
+  }
+  #ak-shell-wrap[data-fx-side="left"] .view-peek.play-wake .peek-progress-track {
+    animation-name: wipe-left-to-right;
+  }
+
+  .peek-rail {
+    position: absolute;
+    top: 0; bottom: 0; width: 5px;
+    background: var(--shell-signal);
+    z-index: 3;
+  }
+  #ak-shell-wrap[data-dock="right"] .peek-rail,
+  #ak-shell-wrap[data-dock="top"] .peek-rail,
+  #ak-shell-wrap[data-dock="bottom"] .peek-rail { left: 0; }
+  #ak-shell-wrap[data-dock="left"] .peek-rail   { right: 0; }
+
+  .peek-meta {
+    height: 30px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    border-bottom: 1px solid var(--ak-hairline-soft);
+    background: var(--ak-paper);
+    padding-left: 11px;
+    position: relative;
+    overflow: hidden;
+  }
+  #ak-shell-wrap[data-tone="caution"] .peek-meta {
+    background: var(--ak-paper-caution-meta);
+  }
+  #ak-shell-wrap[data-dock="left"] .peek-meta {
+    flex-direction: row-reverse;
+    padding-left: 0;
+    padding-right: 11px;
+  }
+
+  .peek-code {
+    font-family: var(--ak-font-mono);
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    color: var(--shell-signal-text);
+    white-space: nowrap;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .peek-time {
+    font-family: var(--ak-font-mono);
+    font-size: 9.5px;
+    color: var(--ak-meta);
+    margin-right: auto;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  #ak-shell-wrap[data-dock="left"] .peek-time {
+    margin-right: 0;
+    margin-left: auto;
+  }
+
+  /* Unified slanted dark control bay: merged timer/close + bold full-height hazard */
+  .peek-ctrl-bay {
+    width: 110px;
+    height: 100%;
+    flex-shrink: 0;
+    background: var(--ak-graphite);
+    display: flex;
+    align-items: stretch;
+    position: relative;
+    clip-path: polygon(10px 0, 100% 0, 100% 100%, 0 100%);
+  }
+  #ak-shell-wrap[data-dock="left"] .peek-ctrl-bay {
+    flex-direction: row-reverse;
+    clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 100%, 0 100%);
+  }
+
+  .peek-timer-close {
+    flex: 1;
+    height: 100%;
+    border: none;
+    background: transparent;
+    color: #F3F4EF;
+    font-family: var(--ak-font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    cursor: pointer;
+    position: relative;
+    overflow: hidden;
+    padding: 0 2px 0 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background-image: linear-gradient(105deg, transparent 36%, rgba(255, 255, 255, 0.24) 50%, transparent 64%);
+    background-size: 250% 100%;
+    background-position: 150% 0;
+    transition:
+      background-color 140ms var(--ease-standard),
+      color 140ms var(--ease-standard),
+      background-position 0s linear 0.2s;
+  }
+  #ak-shell-wrap[data-dock="left"] .peek-timer-close {
+    padding: 0 12px 0 2px;
+  }
+
+  .peek-timer-close::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2px;
+    background: var(--shell-signal);
+    transform-origin: left center;
+    transform: scaleX(0);
+    transition: transform 180ms var(--ease-emph), background-color 140ms var(--ease-standard);
+    pointer-events: none;
+  }
+  #ak-shell-wrap[data-dock="left"] .peek-timer-close::after {
+    transform-origin: right center;
+  }
+
+  .peek-tc-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    white-space: nowrap;
+    transition: opacity 130ms var(--ease-standard), transform 160ms var(--ease-emph);
+  }
+  .peek-tc-sep {
+    opacity: 0.45;
+  }
+  .peek-tc-x {
+    font-size: 11px;
+    opacity: 0.8;
+    line-height: 1;
+  }
+
+  .peek-tc-hover {
+    position: absolute;
+    inset: 0;
+    padding: inherit;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    white-space: nowrap;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    color: var(--shell-signal);
+    opacity: 0;
+    transform: translateY(6px);
+    transition: opacity 140ms var(--ease-standard), transform 170ms var(--ease-emph);
+    pointer-events: none;
+  }
+
+  /* HOLD state when hovering anywhere on Peek banner */
+  .peek-timer-close.is-hold .peek-tc-timer {
+    color: var(--ak-yellow);
+    font-weight: 800;
+  }
+  .peek-timer-close.is-hold::after {
+    background: var(--ak-yellow);
+    transform: scaleX(1);
+  }
+
+  /* PIN state when Peek auto-hide is disabled */
+  .peek-timer-close.is-pinned .peek-tc-timer {
+    color: var(--ak-blue-bright);
+    font-weight: 800;
+  }
+  #ak-shell-wrap[data-tone="caution"] .peek-timer-close.is-pinned .peek-tc-timer {
+    color: var(--ak-yellow);
+  }
+
+  /* Hover / focus-visible on the merged timer-close zone -> × 关闭 */
+  .peek-timer-close:hover:not(.is-locked),
+  .peek-timer-close:focus-visible:not(.is-locked) {
+    background-color: var(--ak-ink);
+    background-position: -50% 0;
+    outline: none;
+    transition:
+      background-color 140ms var(--ease-standard),
+      color 140ms var(--ease-standard),
+      background-position 380ms var(--ease-emph);
+  }
+  .peek-timer-close:hover:not(.is-locked) .peek-tc-status,
+  .peek-timer-close:focus-visible:not(.is-locked) .peek-tc-status {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  .peek-timer-close:hover:not(.is-locked) .peek-tc-hover,
+  .peek-timer-close:focus-visible:not(.is-locked) .peek-tc-hover {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  .peek-timer-close:hover:not(.is-locked)::after,
+  .peek-timer-close:focus-visible:not(.is-locked)::after {
+    transform: scaleX(1);
+  }
+
+  /* LOCK state during click-jump confirmation */
+  .peek-timer-close.is-locked {
+    background-color: var(--ak-yellow);
+    color: var(--ak-ink);
+    font-weight: 800;
+    pointer-events: none;
+  }
+  .peek-timer-close.is-locked .peek-tc-sep,
+  .peek-timer-close.is-locked .peek-tc-x {
+    display: none;
+  }
+  .peek-timer-close.is-locked .peek-tc-hover {
+    opacity: 0 !important;
+  }
+
+  .peek-hazard {
+    width: 30px;
+    height: 100%;
+    flex-shrink: 0;
+    clip-path: polygon(10px 0, 100% 0, 100% 100%, 0 100%);
+  }
+  #ak-shell-wrap[data-dock="left"] .peek-hazard {
+    clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 100%, 0 100%);
+  }
+
+  .peek-body {
+    padding: 5px 7px 6px 10px;
+    cursor: pointer;
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-height: 52px;
+    background-image: linear-gradient(105deg, transparent 38%, rgba(255, 255, 255, 0.6) 50%, transparent 62%);
+    background-size: 250% 100%;
+    background-position: 150% 0;
+    transition: background-position 0s linear 0.2s, filter 120ms var(--ease-standard);
+  }
+  #ak-shell-wrap[data-dock="left"] .peek-body {
+    padding: 5px 10px 6px 7px;
+  }
+  .peek-body:hover {
+    background-position: -50% 0;
+    transition: background-position 420ms var(--ease-emph), filter 120ms var(--ease-standard);
+  }
+  .peek-body:active { filter: brightness(0.96); }
+
+  /* Directional clip-retract on Peek body after jump confirmation */
+  #ak-shell-wrap[data-dock="right"] .peek-body.is-body-retract  { animation: retract-to-right 110ms var(--ease-standard) forwards; }
+  #ak-shell-wrap[data-dock="left"] .peek-body.is-body-retract   { animation: retract-to-left 110ms var(--ease-standard) forwards; }
+  #ak-shell-wrap[data-dock="top"] .peek-body.is-body-retract    { animation: retract-to-top 110ms var(--ease-standard) forwards; }
+  #ak-shell-wrap[data-dock="bottom"] .peek-body.is-body-retract { animation: retract-to-bottom 110ms var(--ease-standard) forwards; }
+
+  .peek-body-content {
+    position: relative;
+    padding: 4px 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .peek-body-content .mini-reticles {
+    inset: 0;
+  }
+  .peek-body-content .mini-reticles i {
+    width: 7px;
+    height: 7px;
+  }
+
+  .peek-title {
+    font-size: 13px;
+    font-weight: 800;
+    color: var(--ak-text);
+    line-height: 1.3;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .peek-text {
+    font-size: 11.5px;
+    color: var(--ak-body);
+    line-height: 1.36;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  /* Recessed terminal directive strip for command approval payloads */
+  .cmd-strip {
+    font-family: var(--ak-font-mono);
+    font-size: 10.5px;
+    color: #283037;
+    background: rgba(17, 19, 21, 0.06);
+    border-left: 2px solid #202428;
+    padding: 3px 6px;
+    line-height: 1.32;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-all;
+  }
+  #ak-shell-wrap[data-dock="left"] .cmd-strip {
+    border-left: none;
+    border-right: 2px solid #202428;
+  }
+  .notif-card.is-read .cmd-strip {
+    color: #61696F;
+    border-color: #8C949A;
+    background: rgba(17, 19, 21, 0.04);
+  }
+
+  /* Inset 4-corner L-reticles (Peek & Expanded cards) */
+  .mini-reticles {
+    position: absolute;
+    inset: 4px;
+    pointer-events: none;
+    opacity: 0;
+    transform: scale(0.92);
+    transition: transform 240ms var(--ease-emph), opacity 160ms var(--ease-standard);
+    z-index: 4;
+  }
+  .mini-reticles i {
+    position: absolute;
+    width: 9px;
+    height: 9px;
+    border-style: solid;
+    border-color: var(--ak-ink);
+    border-width: 0;
+  }
+  .mini-reticles .tl { top: 0; left: 0; border-top-width: 1.5px; border-left-width: 1.5px; }
+  .mini-reticles .tr { top: 0; right: 0; border-top-width: 1.5px; border-right-width: 1.5px; }
+  .mini-reticles .bl { bottom: 0; left: 0; border-bottom-width: 1.5px; border-left-width: 1.5px; }
+  .mini-reticles .br { bottom: 0; right: 0; border-bottom-width: 1.5px; border-right-width: 1.5px; }
+
+  .peek-body:hover .mini-reticles,
+  .notif-card:hover .mini-reticles {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+
+  .peek-jump-hint {
+    position: absolute;
+    right: 8px;
+    bottom: 6px;
+    font-family: var(--ak-font-mono);
+    font-size: 9.5px;
+    font-weight: 800;
+    color: var(--shell-signal-text);
+    background: var(--ak-paper);
+    border: 1px solid var(--ak-hairline);
+    padding: 0 5px;
+    opacity: 0;
+    transform: translateY(2px);
+    transition: opacity 140ms var(--ease-standard), transform 180ms var(--ease-emph);
+    pointer-events: none;
+    z-index: 5;
+  }
+  #ak-shell-wrap[data-dock="left"] .peek-jump-hint {
+    right: auto;
+    left: 8px;
+  }
+  .peek-body:hover .peek-jump-hint {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  /* Programmatic 105° sweep sheen layer */
+  .sheen-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(105deg, transparent 36%, rgba(255, 255, 255, 0.72) 50%, transparent 64%);
+    background-size: 250% 100%;
+    background-position: 150% 0;
+    opacity: 0;
+    z-index: 6;
+  }
+  .sheen-layer.play-sheen {
+    opacity: 1;
+    animation: ak-sheen-sweep calc(380ms * var(--motion-scale)) var(--ease-emph) forwards;
+  }
+  @keyframes ak-sheen-sweep {
+    0%   { background-position: 150% 0; opacity: 0.95; }
+    100% { background-position: -50% 0; opacity: 0; }
+  }
+
+  /* Slanted op-banner-in confirmation ribbon (properly mirrored on left dock) */
+  .jump-ribbon {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 88%;
+    max-width: 216px;
+    background: var(--ak-ink);
+    color: var(--ak-yellow);
+    display: flex;
+    align-items: center;
+    padding: 0 18px 0 10px;
+    font-family: var(--ak-font-mono);
+    font-size: 9.5px;
+    font-weight: 800;
+    letter-spacing: 0.05em;
+    white-space: nowrap;
+    clip-path: polygon(0 0, 0 0, 0 100%, 0 100%);
+    pointer-events: none;
+    z-index: 12;
+  }
+  .jump-ribbon.tone-info  { color: var(--ak-blue-bright); }
+  .jump-ribbon.tone-muted { color: #CFD6DC; }
+
+  #ak-shell-wrap[data-dock="left"] .jump-ribbon {
+    left: auto;
+    right: 0;
+    padding: 0 10px 0 18px;
+    justify-content: flex-end;
+    clip-path: polygon(100% 0, 100% 0, 100% 100%, 100% 100%);
+  }
+
+  .jump-ribbon.is-visible {
+    animation: op-banner-in calc(220ms * var(--motion-scale)) var(--ease-op) forwards;
+  }
+  #ak-shell-wrap[data-dock="left"] .jump-ribbon.is-visible {
+    animation: op-banner-in-left calc(220ms * var(--motion-scale)) var(--ease-op) forwards;
+  }
+
+  @keyframes op-banner-in {
+    0%   { clip-path: polygon(0 0, 0 0, 0 100%, 0 100%); }
+    100% { clip-path: polygon(0 0, 100% 0, calc(100% - 14px) 100%, 0 100%); }
+  }
+  @keyframes op-banner-in-left {
+    0%   { clip-path: polygon(100% 0, 100% 0, 100% 100%, 100% 100%); }
+    100% { clip-path: polygon(14px 0, 100% 0, 100% 100%, 0 100%); }
+  }
+
+  .peek-actions {
+    height: 28px;
+    background: var(--ak-recessed);
+    border-top: 1px solid var(--ak-hairline-soft);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 8px 0 11px;
+    position: relative;
+    overflow: hidden;
+  }
+  #ak-shell-wrap[data-dock="left"] .peek-actions {
+    padding: 0 11px 0 8px;
+    flex-direction: row-reverse;
+  }
+
+  .peek-action-btn {
+    border: none;
+    background: transparent;
+    color: var(--ak-text);
+    font-family: var(--ak-font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    padding: 3px 6px;
+    cursor: pointer;
+    transition: background 120ms var(--ease-standard), color 120ms var(--ease-standard);
+  }
+  .peek-action-btn:hover {
+    background: var(--ak-ink);
+    color: var(--ak-paper);
+  }
+  .peek-action-btn.expand {
+    color: var(--shell-signal-text);
+    font-weight: 800;
+  }
+  .peek-action-btn.expand:hover {
+    background: var(--ak-ink);
+    color: var(--ak-yellow);
+  }
+
+  .peek-progress-track {
+    position: relative;
+    height: 4px;
+    background: rgba(17, 19, 21, 0.16);
+    width: 100%;
+    overflow: hidden;
+  }
+  .peek-progress-fill {
+    height: 100%;
+    width: 100%;
+    background: var(--shell-signal);
+    transform-origin: left center;
+    transform: scaleX(1);
+    transition: background 120ms var(--ease-standard);
+  }
+  #ak-shell-wrap[data-dock="left"] .peek-progress-fill {
+    transform-origin: right center;
+  }
+  .peek-progress-fill.is-hold { background: var(--ak-yellow); }
+  .peek-progress-track::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: repeating-linear-gradient(90deg, transparent 0 16px, rgba(17, 19, 21, 0.48) 16px 18px);
+    pointer-events: none;
+  }
+
+  /* ---------------------------------------------------------------------
+   *  STATE 4: EXPANDED UNIFIED PANEL (L/R 288×372, T/B 300×364)
+   * --------------------------------------------------------------------- */
+  .view-expanded {
+    display: flex;
+    flex-direction: column;
+    background:
+      linear-gradient(var(--ak-grid-line) 1px, transparent 1px),
+      linear-gradient(90deg, var(--ak-grid-line) 1px, transparent 1px),
+      var(--ak-canvas);
+    background-size: 20px 20px;
+    overflow: hidden;
+    transform: translateZ(0);
+    backface-visibility: hidden;
+  }
+
+  #ak-shell-wrap[data-dock="right"] .view-expanded,
+  #ak-shell-wrap[data-dock="left"] .view-expanded { width: 286px; height: 368px; }
+  #ak-shell-wrap[data-dock="top"] .view-expanded,
+  #ak-shell-wrap[data-dock="bottom"] .view-expanded { width: 296px; height: 362px; }
+
+  #ak-shell-wrap[data-dock="bottom"] .view-expanded {
+    flex-direction: column-reverse;
+  }
+
+  /* Staged wake choreography on Expanded (unified via data-fx-side) */
+  .view-expanded.play-wake .exp-bay,
+  .view-expanded.play-wake .exp-bay-hazard {
+    animation: wipe-right-to-left calc(280ms * var(--motion-scale)) var(--ease-op) calc(100ms * var(--motion-scale)) both;
+  }
+  .view-expanded.play-wake .exp-header-title-wrap {
+    animation: wake-slide-right calc(340ms * var(--motion-scale)) var(--ease-op) calc(130ms * var(--motion-scale)) both;
+    will-change: transform, opacity;
+  }
+  .view-expanded.play-wake .exp-toolbar {
+    animation: wipe-right-to-left calc(320ms * var(--motion-scale)) var(--ease-emph) calc(110ms * var(--motion-scale)) both;
+  }
+  .view-expanded.play-wake .exp-footer {
+    animation: wipe-right-to-left calc(340ms * var(--motion-scale)) var(--ease-emph) calc(130ms * var(--motion-scale)) both;
+  }
+  #ak-shell-wrap[data-fx-side="left"] .view-expanded.play-wake .exp-bay,
+  #ak-shell-wrap[data-fx-side="left"] .view-expanded.play-wake .exp-bay-hazard {
+    animation-name: wipe-left-to-right;
+  }
+  #ak-shell-wrap[data-fx-side="left"] .view-expanded.play-wake .exp-header-title-wrap {
+    animation-name: wake-slide-left;
+  }
+  #ak-shell-wrap[data-fx-side="left"] .view-expanded.play-wake .exp-toolbar {
+    animation-name: wipe-left-to-right;
+  }
+  #ak-shell-wrap[data-fx-side="left"] .view-expanded.play-wake .exp-footer {
+    animation-name: wipe-left-to-right;
+  }
+
+  /* Band 1: Whole-Header Collapse Trigger (48px) */
+  .exp-header {
+    height: 48px;
+    flex-shrink: 0;
+    background: var(--ak-paper);
+    border-bottom: 1px solid var(--ak-hairline);
+    display: flex;
+    align-items: stretch;
+    position: relative;
+    overflow: hidden;
+    cursor: pointer;
+    transition: background-color 160ms var(--ease-standard), filter 90ms var(--ease-standard);
+  }
+  #ak-shell-wrap[data-dock="bottom"] .exp-header {
+    border-bottom: none;
+    border-top: 1px solid var(--ak-hairline);
+  }
+  #ak-shell-wrap[data-tone="caution"] .exp-header {
+    background: var(--ak-paper-caution);
+  }
+  #ak-shell-wrap[data-dock="left"] .exp-header {
+    flex-direction: row-reverse;
+  }
+  .exp-header:active {
+    filter: brightness(0.95);
+  }
+  .exp-header:focus-visible {
+    outline: 2px solid var(--ak-yellow);
+    outline-offset: -2px;
+  }
+
+  .exp-header-rail {
+    width: 4px;
+    flex-shrink: 0;
+    background: var(--shell-signal);
+    transition: width 160ms var(--ease-emph);
+  }
+  .exp-header:hover .exp-header-rail,
+  .exp-header:focus-visible .exp-header-rail {
+    width: 7px;
+  }
+
+  .exp-header-title-wrap {
+    flex: 1;
+    min-width: 0;
+    padding: 0 9px 0 10px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    position: relative;
+    overflow: hidden;
+    background-image: linear-gradient(105deg, transparent 36%, rgba(255, 255, 255, 0.65) 50%, transparent 64%);
+    background-size: 250% 100%;
+    background-position: 150% 0;
+    transition: background-color 160ms var(--ease-standard), background-position 0s linear 0.2s;
+  }
+  #ak-shell-wrap[data-dock="left"] .exp-header-title-wrap {
+    padding: 0 10px 0 9px;
+  }
+  .exp-header:hover .exp-header-title-wrap,
+  .exp-header:focus-visible .exp-header-title-wrap {
+    background-color: #FAFBF8;
+    background-position: -50% 0;
+    transition: background-color 160ms var(--ease-standard), background-position 420ms var(--ease-emph);
+  }
+  #ak-shell-wrap[data-tone="caution"] .exp-header:hover .exp-header-title-wrap,
+  #ak-shell-wrap[data-tone="caution"] .exp-header:focus-visible .exp-header-title-wrap {
+    background-color: #FFF4BE;
+  }
+
+  .exp-header-hover-bar {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2.5px;
+    background: var(--shell-signal);
+    transform-origin: left center;
+    transform: scaleX(0);
+    transition: transform 220ms var(--ease-emph);
+    pointer-events: none;
+    z-index: 5;
+  }
+  #ak-shell-wrap[data-dock="left"] .exp-header-hover-bar {
+    transform-origin: right center;
+  }
+  #ak-shell-wrap[data-dock="bottom"] .exp-header-hover-bar {
+    bottom: auto;
+    top: 0;
+  }
+  .exp-header:hover .exp-header-hover-bar,
+  .exp-header:focus-visible .exp-header-hover-bar {
+    transform: scaleX(1);
+  }
+
+  .exp-kicker {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    gap: 5px;
+    font-family: var(--ak-font-mono);
+    font-size: 9.5px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    color: var(--ak-meta);
+    position: relative;
+    z-index: 3;
+  }
+  #ak-shell-wrap[data-dock="left"] .exp-kicker {
+    flex-direction: row-reverse;
+  }
+  .exp-kicker-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    white-space: nowrap;
+  }
+
+  /* Inline collapse cue: muted arrow at rest -> inverted tactical tag on hover */
+  .exp-collapse-cue {
+    display: inline-flex;
+    align-items: center;
+    gap: 0;
+    padding: 0 2px;
+    font-family: var(--ak-font-mono);
+    font-size: 9.5px;
+    font-weight: 800;
+    line-height: 1.25;
+    color: var(--ak-meta);
+    background: transparent;
+    clip-path: polygon(0 0, calc(100% - 4px) 0, 100% 4px, 100% 100%, 0 100%);
+    transition: background-color 150ms var(--ease-standard), color 150ms var(--ease-standard), padding 160ms var(--ease-emph), gap 160ms var(--ease-emph);
+    flex-shrink: 0;
+  }
+  #ak-shell-wrap[data-dock="left"] .exp-collapse-cue {
+    flex-direction: row-reverse;
+    clip-path: polygon(4px 0, 100% 0, 100% 100%, 0 100%, 0 4px);
+  }
+  .exp-cue-text {
+    max-width: 0;
+    opacity: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    transition: max-width 180ms var(--ease-emph), opacity 140ms var(--ease-standard);
+  }
+  .exp-cue-arrow {
+    font-size: 12px;
+    line-height: 1;
+    opacity: 0.58;
+    transition: opacity 140ms var(--ease-standard), transform 170ms var(--ease-emph);
+  }
+  .exp-header:hover .exp-collapse-cue,
+  .exp-header:focus-visible .exp-collapse-cue {
+    background-color: var(--ak-ink);
+    color: var(--shell-signal);
+    padding: 1px 5px;
+    gap: 3px;
+  }
+  .exp-header:hover .exp-cue-text,
+  .exp-header:focus-visible .exp-cue-text {
+    max-width: 34px;
+    opacity: 1;
+  }
+  .exp-header:hover .exp-cue-arrow,
+  .exp-header:focus-visible .exp-cue-arrow {
+    opacity: 1;
+  }
+  #ak-shell-wrap[data-dock="right"] .exp-header:hover .exp-cue-arrow  { transform: translateX(2px); }
+  #ak-shell-wrap[data-dock="left"] .exp-header:hover .exp-cue-arrow   { transform: translateX(-2px); }
+  #ak-shell-wrap[data-dock="top"] .exp-header:hover .exp-cue-arrow    { transform: translateY(-1px); }
+  #ak-shell-wrap[data-dock="bottom"] .exp-header:hover .exp-cue-arrow { transform: translateY(1px); }
+
+  /* Command serif used exclusively for the primary panel title */
+  .exp-title {
+    font-family: var(--ak-font-command);
+    font-size: 15px;
+    font-weight: 900;
+    color: var(--ak-text);
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+    position: relative;
+    z-index: 3;
+    transition: transform 170ms var(--ease-emph);
+  }
+  #ak-shell-wrap[data-dock="left"] .exp-title {
+    text-align: right;
+  }
+  #ak-shell-wrap[data-dock="right"] .exp-header:hover .exp-title  { transform: translateX(2px); }
+  #ak-shell-wrap[data-dock="left"] .exp-header:hover .exp-title   { transform: translateX(-2px); }
+  #ak-shell-wrap[data-dock="top"] .exp-header:hover .exp-title    { transform: translateY(-1px); }
+  #ak-shell-wrap[data-dock="bottom"] .exp-header:hover .exp-title { transform: translateY(1px); }
+
+  .exp-bay {
+    width: 112px;
+    flex-shrink: 0;
+    background: var(--ak-graphite);
+    color: #F3F4EF;
+    position: relative;
+    display: flex;
+    align-items: stretch;
+    justify-content: space-between;
+    padding: 0 0 0 18px;
+    clip-path: polygon(14px 0, 100% 0, 100% 100%, 0 100%);
+    transition: background-color 160ms var(--ease-standard);
+  }
+  #ak-shell-wrap[data-dock="left"] .exp-bay {
+    flex-direction: row-reverse;
+    padding: 0 18px 0 0;
+    clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 100%, 0 100%);
+  }
+  .exp-header:hover .exp-bay,
+  .exp-header:focus-visible .exp-bay {
+    background-color: #252B33;
+  }
+
+  /* Unobstructed full-height slanted hazard stripe band */
+  .exp-bay-hazard {
+    position: relative;
+    width: 34px;
+    height: 100%;
+    flex-shrink: 0;
+    clip-path: polygon(14px 0, 100% 0, 100% 100%, 0 100%);
+  }
+  #ak-shell-wrap[data-dock="left"] .exp-bay-hazard {
+    clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 100%, 0 100%);
+  }
+
+  .exp-bay-metric {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    line-height: 1;
+  }
+  #ak-shell-wrap[data-dock="left"] .exp-bay-metric { align-items: flex-end; }
+
+  .exp-bay-num {
+    font-family: var(--ak-font-mono);
+    font-size: 21px;
+    font-weight: 800;
+    color: var(--shell-signal);
+    line-height: 1;
+  }
+  #ak-shell-wrap[data-tone="standby"] .exp-bay-num { color: #DCE2E8; }
+
+  .exp-bay-label {
+    font-family: var(--ak-font-mono);
+    font-size: 9.5px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    color: #B4BEC6;
+    margin-top: 2px;
+  }
+  #ak-shell-wrap[data-tone="caution"] .exp-bay-label { color: #FFD802; }
+  #ak-shell-wrap[data-tone="unread"] .exp-bay-label  { color: #22BBFF; }
+
+  /* Bottom Action Bar (30px, 4 real actions — placed above footer away from collapse header) */
+  .exp-toolbar {
+    height: 30px;
+    flex-shrink: 0;
+    background: var(--ak-recessed);
+    border-top: 1px solid var(--ak-hairline);
+    border-bottom: 1px solid var(--ak-hairline-soft);
+    padding: 0 8px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  #ak-shell-wrap[data-dock="bottom"] .exp-toolbar {
+    border-top: 1px solid var(--ak-hairline-soft);
+    border-bottom: 1px solid var(--ak-hairline);
+  }
+
+  .ak-btn-chamfer {
+    position: relative;
+    height: 21px;
+    border: none;
+    background: #8B9398;
+    padding: 1px;
+    cursor: pointer;
+    clip-path: polygon(0 0, calc(100% - 5px) 0, 100% 5px, 100% 100%, 0 100%);
+    display: inline-flex;
+    transition: transform 140ms var(--ease-emph), background 140ms var(--ease-standard);
+  }
+  .ak-btn-chamfer:hover  { transform: translateY(-1px); background: var(--ak-ink); }
+  .ak-btn-chamfer:active { transform: scale(0.96); transition: transform 90ms var(--ease-standard); }
+
+  .ak-btn-chamfer-inner {
+    position: relative;
+    height: 100%;
+    padding: 0 6px;
+    background: var(--ak-paper);
+    color: var(--ak-text);
+    font-family: var(--ak-font-sans);
+    font-size: 10px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    clip-path: polygon(0 0, calc(100% - 4.5px) 0, 100% 4.5px, 100% 100%, 0 100%);
+    overflow: hidden;
+    white-space: nowrap;
+    transition: color 180ms var(--ease-standard);
+  }
+
+  .ak-btn-chamfer-inner::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: var(--ak-ink);
+    transform-origin: 0 center;
+    transform: scaleX(0);
+    transition: transform 220ms var(--ease-emph);
+    z-index: 0;
+  }
+
+  .ak-btn-chamfer-inner > span { position: relative; z-index: 1; }
+  .ak-btn-chamfer:hover .ak-btn-chamfer-inner { color: var(--ak-paper); }
+  .ak-btn-chamfer:hover .ak-btn-chamfer-inner::before { transform: scaleX(1); }
+
+  .ak-btn-chamfer.is-on { background: var(--ak-blue-paper); }
+  .ak-btn-chamfer.is-on .ak-btn-chamfer-inner { background: #E0F4FC; color: var(--ak-blue-paper); }
+  .ak-btn-chamfer.is-on .ak-btn-chamfer-inner::before { background: var(--ak-blue); }
+  .ak-btn-chamfer.is-on:hover .ak-btn-chamfer-inner { color: #FFFFFF; }
+
+  .exp-toolbar .push-end { margin-left: auto; }
+
+  /* Band 3: Scrollable Card List + ultra-subtle fixed PATS watermark */
+  .exp-list-wrap {
+    flex: 1;
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    background:
+      linear-gradient(var(--ak-grid-line) 1px, transparent 1px),
+      linear-gradient(90deg, var(--ak-grid-line) 1px, transparent 1px),
+      var(--ak-canvas);
+    background-size: 20px 20px;
+  }
+
+  .exp-watermark {
+    position: absolute;
+    right: 6px;
+    bottom: -4px;
+    font-family: var(--ak-font-mono);
+    font-size: 46px;
+    font-weight: 900;
+    letter-spacing: 0.08em;
+    color: rgba(17, 19, 21, 0.035);
+    line-height: 1;
+    pointer-events: none;
+    user-select: none;
+    z-index: 0;
+  }
+  #ak-shell-wrap[data-dock="left"] .exp-watermark {
+    right: auto;
+    left: 6px;
+  }
+
+  .exp-list {
+    position: relative;
+    z-index: 1;
+    flex: 1;
+    overflow-x: hidden;
+    overflow-y: auto;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  #ak-shell-wrap[data-dock="bottom"] .exp-list {
+    flex-direction: column-reverse;
+  }
+
+  .exp-list::-webkit-scrollbar { width: 4px; height: 0; }
+  .exp-list::-webkit-scrollbar-track { background: transparent; }
+  .exp-list::-webkit-scrollbar-thumb { background: rgba(23, 26, 29, 0.28); }
+
+  /* Outer drop-shadow wrapper for unread hard 2px shadow (flattened on read) */
+  .notif-card-wrap {
+    flex-shrink: 0;
+    filter: drop-shadow(2px 2px 0 rgba(17, 19, 21, 0.14));
+    transition: filter 200ms var(--ease-standard), max-height 150ms var(--ease-op), margin 150ms var(--ease-op), opacity 150ms var(--ease-standard), transform 150ms var(--ease-standard);
+    max-height: 168px;
+  }
+  .notif-card-wrap.is-read { filter: none; }
+  #ak-shell-wrap[data-dock="left"] .notif-card-wrap:not(.is-read) {
+    filter: drop-shadow(-2px 2px 0 rgba(17, 19, 21, 0.14));
+  }
+
+  /* Asymmetric single 10px chamfer notification card */
+  .notif-card {
+    position: relative;
+    padding: 1px;
+    background: #3E454C;
+    clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 0 100%);
+    overflow: hidden;
+    transition:
+      opacity 180ms var(--ease-standard),
+      transform 160ms var(--ease-emph),
+      background 200ms var(--ease-standard),
+      filter 90ms var(--ease-standard);
+    cursor: pointer;
+  }
+  #ak-shell-wrap[data-dock="left"] .notif-card {
+    clip-path: polygon(10px 0, 100% 0, 100% 100%, 0 100%, 0 10px);
+  }
+
+  .notif-card.tone-caution { background: var(--ak-yellow-border); }
+  .notif-card.tone-unread  { background: #3E454C; }
+  .notif-card.is-read      { background: #C2C7C2; }
+
+  #ak-shell-wrap[data-dock="right"] .notif-card:hover  { transform: translateX(-2px); background: var(--ak-ink); }
+  #ak-shell-wrap[data-dock="left"] .notif-card:hover   { transform: translateX(2px);  background: var(--ak-ink); }
+  #ak-shell-wrap[data-dock="top"] .notif-card:hover    { transform: translateY(-2px); background: var(--ak-ink); }
+  #ak-shell-wrap[data-dock="bottom"] .notif-card:hover { transform: translateY(-2px); background: var(--ak-ink); }
+  .notif-card.is-read:hover { background: #6E777E; }
+
+  .notif-card:active {
+    transform: scale(0.985) !important;
+    filter: brightness(0.95);
+    transition: transform 90ms var(--ease-standard), filter 90ms var(--ease-standard);
+  }
+
+  .notif-card-inner {
+    position: relative;
+    background: var(--ak-paper-bright);
+    clip-path: polygon(0 0, calc(100% - 9.4px) 0, 100% 9.4px, 100% 100%, 0 100%);
+    padding: 6px 8px 5px 11px;
+    overflow: hidden;
+    transition: background-color 200ms var(--ease-standard), background-position 0s linear 0.2s;
+    background-image: linear-gradient(105deg, transparent 38%, rgba(255, 255, 255, 0.56) 50%, transparent 62%);
+    background-size: 250% 100%;
+    background-position: 150% 0;
+  }
+  #ak-shell-wrap[data-dock="left"] .notif-card-inner {
+    clip-path: polygon(9.4px 0, 100% 0, 100% 100%, 0 100%, 0 9.4px);
+    padding: 6px 11px 5px 8px;
+  }
+
+  .notif-card:hover .notif-card-inner {
+    background-position: -50% 0;
+    transition: background-color 200ms var(--ease-standard), background-position 420ms var(--ease-emph);
+  }
+
+  .notif-card.tone-caution .notif-card-inner { background-color: var(--ak-paper-caution); }
+  .notif-card.is-read .notif-card-inner      { background-color: var(--ak-read-bg); }
+
+  .card-hover-bar {
+    position: absolute;
+    left: 0; right: 0; bottom: 0; height: 2px;
+    background: var(--ak-blue);
+    transform-origin: left center;
+    transform: scaleX(0);
+    transition: transform 220ms var(--ease-emph), background 200ms var(--ease-standard);
+    pointer-events: none;
+    z-index: 4;
+  }
+  .notif-card.tone-caution .card-hover-bar { background: var(--ak-yellow); }
+  .notif-card.is-read .card-hover-bar      { background: #7A838A; }
+  #ak-shell-wrap[data-dock="left"] .card-hover-bar { transform-origin: right center; }
+  .notif-card:hover .card-hover-bar { transform: scaleX(1); }
+
+  .card-rail {
+    position: absolute;
+    top: 0; bottom: 0; width: 5px;
+    background: var(--ak-blue);
+    transition: background 200ms var(--ease-standard);
+  }
+  #ak-shell-wrap[data-dock="right"] .card-rail,
+  #ak-shell-wrap[data-dock="top"] .card-rail,
+  #ak-shell-wrap[data-dock="bottom"] .card-rail { left: 0; }
+  #ak-shell-wrap[data-dock="left"] .card-rail   { right: 0; }
+
+  .notif-card.tone-caution .card-rail { background: var(--ak-yellow); }
+  .notif-card.is-read .card-rail      { background: var(--ak-gray); }
+
+  .card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    padding-bottom: 3px;
+    margin-bottom: 4px;
+    border-bottom: 1px solid rgba(17, 19, 21, 0.10);
+  }
+  #ak-shell-wrap[data-dock="left"] .card-top { flex-direction: row-reverse; }
+
+  .card-code {
+    font-family: var(--ak-font-mono);
+    font-size: 9.5px;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    color: var(--ak-blue-paper);
+    white-space: nowrap;
+    transition: color 200ms var(--ease-standard);
+  }
+  .notif-card.tone-caution .card-code { color: var(--ak-yellow-text); }
+  .notif-card.is-read .card-code      { color: var(--ak-read-text); }
+
+  .card-top-right {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  #ak-shell-wrap[data-dock="left"] .card-top-right { flex-direction: row-reverse; }
+
+  .card-time {
+    font-family: var(--ak-font-mono);
+    font-size: 9.5px;
+    color: var(--ak-meta);
+    white-space: nowrap;
+  }
+
+  .card-dismiss {
+    border: none;
+    background: transparent;
+    color: var(--ak-meta);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1;
+    width: 17px;
+    height: 17px;
+    padding: 0;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 120ms var(--ease-standard), color 120ms var(--ease-standard);
+  }
+  .card-dismiss:hover {
+    background: var(--ak-ink);
+    color: var(--ak-paper);
+  }
+
+  .card-main {
+    position: relative;
+    padding: 4px 6px;
+  }
+  .card-main .mini-reticles {
+    inset: 0;
+  }
+  .card-main .mini-reticles i {
+    width: 7px;
+    height: 7px;
+  }
+
+  .card-title {
+    font-size: 12.5px;
+    font-weight: 800;
+    color: var(--ak-text);
+    line-height: 1.28;
+    margin-bottom: 3px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transition: color 200ms var(--ease-standard);
+  }
+  .notif-card.is-read .card-title {
+    color: var(--ak-read-text);
+    font-weight: 700;
+  }
+
+  .card-body {
+    font-size: 11px;
+    color: var(--ak-body);
+    line-height: 1.32;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    transition: color 200ms var(--ease-standard);
+  }
+  .notif-card.is-read .card-body { color: #717A80; }
+
+  .card-foot {
+    position: relative;
+    margin-top: 5px;
+    padding-top: 4px;
+    border-top: 1px dashed rgba(17, 19, 21, 0.16);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    overflow: hidden;
+    min-height: 19px;
+  }
+  #ak-shell-wrap[data-dock="left"] .card-foot { flex-direction: row-reverse; }
+
+  .card-log-ticks {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-family: var(--ak-font-mono);
+    font-size: 9.5px;
+    font-weight: 700;
+    color: #667077;
+    letter-spacing: 0.04em;
+  }
+  .card-log-ticks::before {
+    content: "";
+    width: 15px;
+    height: 4px;
+    background: repeating-linear-gradient(90deg, currentColor 0 1px, transparent 1px 4px);
+  }
+
+  .card-read-btn {
+    border: none;
+    background: transparent;
+    color: var(--ak-meta);
+    font-family: var(--ak-font-mono);
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 1px 4px;
+    cursor: pointer;
+    transition: background 120ms var(--ease-standard), color 120ms var(--ease-standard);
+  }
+  .card-read-btn:hover {
+    background: var(--ak-ink);
+    color: var(--ak-paper);
+  }
+
+  /* Staggered card entrance with optical flash */
+  .notif-card-wrap.card-stagger {
+    opacity: 0;
+    animation: var(--stagger-anim, card-flash-right) calc(380ms * var(--motion-scale)) var(--ease-op) var(--stagger-delay, 150ms) both;
+  }
+  @keyframes card-flash-right  { 0% { opacity: 0; filter: brightness(1.55); transform: translateX(22px); }  55% { opacity: 1; filter: brightness(1.15); } 100% { opacity: 1; filter: drop-shadow(2px 2px 0 rgba(17,19,21,0.14)); transform: translateX(0); } }
+  @keyframes card-flash-left   { 0% { opacity: 0; filter: brightness(1.55); transform: translateX(-22px); } 55% { opacity: 1; filter: brightness(1.15); } 100% { opacity: 1; filter: drop-shadow(-2px 2px 0 rgba(17,19,21,0.14)); transform: translateX(0); } }
+  @keyframes card-flash-top    { 0% { opacity: 0; filter: brightness(1.55); transform: translateY(-18px); } 55% { opacity: 1; filter: brightness(1.15); } 100% { opacity: 1; filter: drop-shadow(2px 2px 0 rgba(17,19,21,0.14)); transform: translateY(0); } }
+  @keyframes card-flash-bottom { 0% { opacity: 0; filter: brightness(1.55); transform: translateY(18px); }  55% { opacity: 1; filter: brightness(1.15); } 100% { opacity: 1; filter: drop-shadow(2px 2px 0 rgba(17,19,21,0.14)); transform: translateY(0); } }
+
+  /* Read cards settle without hard shadow */
+  .notif-card-wrap.is-read.card-stagger {
+    animation-name: var(--stagger-anim-read, card-flash-read-right);
+  }
+  @keyframes card-flash-read-right  { 0% { opacity: 0; filter: brightness(1.4); transform: translateX(22px); }  55% { opacity: 1; filter: brightness(1.1); } 100% { opacity: 1; filter: none; transform: translateX(0); } }
+  @keyframes card-flash-read-left   { 0% { opacity: 0; filter: brightness(1.4); transform: translateX(-22px); } 55% { opacity: 1; filter: brightness(1.1); } 100% { opacity: 1; filter: none; transform: translateX(0); } }
+  @keyframes card-flash-read-top    { 0% { opacity: 0; filter: brightness(1.4); transform: translateY(-18px); } 55% { opacity: 1; filter: brightness(1.1); } 100% { opacity: 1; filter: none; transform: translateY(0); } }
+  @keyframes card-flash-read-bottom { 0% { opacity: 0; filter: brightness(1.4); transform: translateY(18px); }  55% { opacity: 1; filter: brightness(1.1); } 100% { opacity: 1; filter: none; transform: translateY(0); } }
+
+  /* New notification arrival while already expanded (ak-slot-reveal) */
+  .notif-card-wrap.card-slot-reveal {
+    animation: var(--reveal-anim, slot-reveal-right) calc(400ms * var(--motion-scale)) var(--ease-overlay) both;
+  }
+  @keyframes slot-reveal-right  { 0% { opacity: 0; filter: brightness(1.7); transform: translateX(24px); }  55% { opacity: 1; filter: brightness(1.15); } 100% { opacity: 1; filter: drop-shadow(2px 2px 0 rgba(17,19,21,0.14)); transform: translateX(0); } }
+  @keyframes slot-reveal-left   { 0% { opacity: 0; filter: brightness(1.7); transform: translateX(-24px); } 55% { opacity: 1; filter: brightness(1.15); } 100% { opacity: 1; filter: drop-shadow(-2px 2px 0 rgba(17,19,21,0.14)); transform: translateX(0); } }
+  @keyframes slot-reveal-top    { 0% { opacity: 0; filter: brightness(1.7); transform: translateY(-20px); } 55% { opacity: 1; filter: brightness(1.15); } 100% { opacity: 1; filter: drop-shadow(2px 2px 0 rgba(17,19,21,0.14)); transform: translateY(0); } }
+  @keyframes slot-reveal-bottom { 0% { opacity: 0; filter: brightness(1.7); transform: translateY(20px); }  55% { opacity: 1; filter: brightness(1.15); } 100% { opacity: 1; filter: drop-shadow(2px 2px 0 rgba(17,19,21,0.14)); transform: translateY(0); } }
+
+  /* Card jump lock-on & sibling directional recession */
+  .exp-list.is-jumping .notif-card-wrap:not(.is-jump-target) {
+    opacity: 0.2;
+    transition: opacity 180ms var(--ease-standard), transform 180ms var(--ease-standard);
+  }
+  #ak-shell-wrap[data-dock="right"] .exp-list.is-jumping .notif-card-wrap:not(.is-jump-target)  { transform: translateX(10px); }
+  #ak-shell-wrap[data-dock="left"] .exp-list.is-jumping .notif-card-wrap:not(.is-jump-target)   { transform: translateX(-10px); }
+  #ak-shell-wrap[data-dock="top"] .exp-list.is-jumping .notif-card-wrap:not(.is-jump-target)    { transform: translateY(-8px); }
+  #ak-shell-wrap[data-dock="bottom"] .exp-list.is-jumping .notif-card-wrap:not(.is-jump-target) { transform: translateY(8px); }
+
+  .notif-card-wrap.is-jump-target { z-index: 5; }
+  .notif-card-wrap.is-jump-target .notif-card { background: var(--ak-yellow); }
+  .notif-card-wrap.is-jump-target .notif-card.tone-unread { background: var(--ak-blue); }
+  .notif-card-wrap.is-jump-target .mini-reticles {
+    opacity: 1;
+    animation: mini-lock-hold calc(230ms * var(--motion-scale)) var(--ease-op) forwards;
+  }
+  @keyframes mini-lock-hold {
+    0%   { opacity: 0; transform: scale(1.22); }
+    100% { opacity: 1; transform: scale(1.0); }
+  }
+
+  /* Post-lock directional clip-path retract on clicked card (all 4 dock edges) */
+  #ak-shell-wrap[data-dock="right"] .notif-card-wrap.is-jump-retract  { animation: retract-to-right calc(120ms * var(--motion-scale)) var(--ease-standard) forwards; }
+  #ak-shell-wrap[data-dock="left"] .notif-card-wrap.is-jump-retract   { animation: retract-to-left calc(120ms * var(--motion-scale)) var(--ease-standard) forwards; }
+  #ak-shell-wrap[data-dock="top"] .notif-card-wrap.is-jump-retract    { animation: retract-to-top calc(120ms * var(--motion-scale)) var(--ease-standard) forwards; }
+  #ak-shell-wrap[data-dock="bottom"] .notif-card-wrap.is-jump-retract { animation: retract-to-bottom calc(120ms * var(--motion-scale)) var(--ease-standard) forwards; }
+
+  /* Two-phase single-card dismiss & staggered clear-all sweep */
+  .notif-card-wrap.is-removing-right  { opacity: 0; transform: translateX(26px); }
+  .notif-card-wrap.is-removing-left   { opacity: 0; transform: translateX(-26px); }
+  .notif-card-wrap.is-removing-top    { opacity: 0; transform: translateY(-18px); }
+  .notif-card-wrap.is-removing-bottom { opacity: 0; transform: translateY(18px); }
+
+  .notif-card-wrap.is-collapsing-gap {
+    max-height: 0 !important;
+    margin-top: -8px !important;
+    opacity: 0 !important;
+    overflow: hidden !important;
+  }
+
+  .empty-plate {
+    margin: auto 0;
+    padding: 20px 12px;
+    border: 1px dashed var(--ak-hairline);
+    background: rgba(243, 244, 239, 0.80);
+    text-align: center;
+  }
+  .empty-plate-code {
+    font-family: var(--ak-font-mono);
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    color: var(--ak-meta);
+  }
+  .empty-plate-sub {
+    font-size: 11px;
+    color: #61696F;
+    margin-top: 4px;
+  }
+
+  /* Band 4: Technical Ruler Footer (22px, exact integer 2px signal rule) */
+  .exp-footer {
+    height: 22px;
+    flex-shrink: 0;
+    background:
+      repeating-linear-gradient(90deg, rgba(17, 19, 21, 0.25) 0 1px, transparent 1px 12px) top left / 100% 3px no-repeat,
+      #DADED8;
+    border-top: none;
+    border-bottom: 2px solid var(--shell-signal);
+    padding: 0 9px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: var(--ak-font-mono);
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--ak-meta);
+  }
+
+  #ak-shell-wrap[data-dock="bottom"] .exp-footer {
+    border-top: 2px solid var(--shell-signal);
+    border-bottom: none;
+    background:
+      repeating-linear-gradient(90deg, rgba(17, 19, 21, 0.25) 0 1px, transparent 1px 12px) bottom left / 100% 3px no-repeat,
+      #DADED8;
+  }
+
+  .footer-live {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--ak-text);
+  }
+  .footer-led {
+    width: 5px;
+    height: 5px;
+    background: var(--ak-green);
+  }
+
+  /* =====================================================================
+   *  Reduced Motion Override (docs/ak-ui-spec.md §6.4)
+   * ===================================================================== */
+  html[data-reduced-motion="true"] #ak-shell-wrap,
+  html[data-reduced-motion="true"] .state-view,
+  html[data-reduced-motion="true"] .notif-card-wrap,
+  html[data-reduced-motion="true"] .notif-card,
+  html[data-reduced-motion="true"] .notif-card-inner,
+  html[data-reduced-motion="true"] .card-rail,
+  html[data-reduced-motion="true"] .card-code,
+  html[data-reduced-motion="true"] .card-title,
+  html[data-reduced-motion="true"] .card-body,
+  html[data-reduced-motion="true"] .peek-body,
+  html[data-reduced-motion="true"] .ak-btn-chamfer,
+  html[data-reduced-motion="true"] .ak-btn-chamfer-inner::before,
+  html[data-reduced-motion="true"] .card-hover-bar,
+  html[data-reduced-motion="true"] .jump-banner,
+  html[data-reduced-motion="true"] .standby-chevron,
+  html[data-reduced-motion="true"] .mini-reticles,
+  html[data-reduced-motion="true"] .peek-jump-hint,
+  html[data-reduced-motion="true"] .exp-header,
+  html[data-reduced-motion="true"] .exp-header-rail,
+  html[data-reduced-motion="true"] .exp-header-title-wrap,
+  html[data-reduced-motion="true"] .exp-header-hover-bar,
+  html[data-reduced-motion="true"] .exp-collapse-cue,
+  html[data-reduced-motion="true"] .exp-cue-text,
+  html[data-reduced-motion="true"] .exp-cue-arrow,
+  html[data-reduced-motion="true"] .exp-title,
+  html[data-reduced-motion="true"] .exp-bay,
+  html[data-reduced-motion="true"] .peek-timer-close,
+  html[data-reduced-motion="true"] .peek-timer-close::after,
+  html[data-reduced-motion="true"] .peek-tc-status,
+  html[data-reduced-motion="true"] .peek-tc-hover {
+    transition: none !important;
+  }
+
+  html[data-reduced-motion="true"] .notif-card-inner,
+  html[data-reduced-motion="true"] .peek-body,
+  html[data-reduced-motion="true"] .exp-header-title-wrap,
+  html[data-reduced-motion="true"] .peek-timer-close,
+  html[data-reduced-motion="true"] .standby-v-bay::after,
+  html[data-reduced-motion="true"] .standby-h-bay::after {
+    background-image: none !important;
+  }
+
+  html[data-reduced-motion="true"] .ak-shutter-stage,
+  html[data-reduced-motion="true"] .ak-shutter,
+  html[data-reduced-motion="true"] #ak-calib-reticles,
+  html[data-reduced-motion="true"] .ak-signal-wipe,
+  html[data-reduced-motion="true"] .sheen-layer {
+    display: none !important;
+    animation: none !important;
+  }
+
+  html[data-reduced-motion="true"] .sig-dot.pulse,
+  html[data-reduced-motion="true"] .notif-card-wrap.card-stagger,
+  html[data-reduced-motion="true"] .notif-card-wrap.card-slot-reveal,
+  html[data-reduced-motion="true"] .view-standby.play-wake-clip,
+  html[data-reduced-motion="true"] .view-standby.play-retract-clip,
+  html[data-reduced-motion="true"] .view-peek.play-wake .peek-hazard,
+  html[data-reduced-motion="true"] .view-peek.play-wake .peek-body-content,
+  html[data-reduced-motion="true"] .view-peek.play-wake .peek-progress-track,
+  html[data-reduced-motion="true"] .view-expanded.play-wake .exp-bay,
+  html[data-reduced-motion="true"] .view-expanded.play-wake .exp-bay-hazard,
+  html[data-reduced-motion="true"] .view-expanded.play-wake .exp-header-title-wrap,
+  html[data-reduced-motion="true"] .view-expanded.play-wake .exp-toolbar,
+  html[data-reduced-motion="true"] .view-expanded.play-wake .exp-footer,
+  html[data-reduced-motion="true"] .jump-ribbon.is-visible {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+
+  html[data-reduced-motion="true"] .jump-ribbon.is-visible {
+    clip-path: polygon(0 0, 100% 0, calc(100% - 14px) 100%, 0 100%) !important;
+  }
+  html[data-reduced-motion="true"] #ak-shell-wrap[data-dock="left"] .jump-ribbon.is-visible {
+    clip-path: polygon(14px 0, 100% 0, 100% 100%, 0 100%) !important;
+  }
+</style>
+</head>
+<body>
+
+  <!-- External Control Bench -->
+  <header class="bench-header" id="bench-header">
+    <div class="bench-row">
+      <div class="bench-brand">
+        <span class="bench-badge">PATS // PROTO</span>
+        <span class="bench-title">四向贴边 AK/UI 交互原型</span>
+      </div>
+
+      <div class="ctrl-group" role="group" aria-label="停靠边">
+        <span class="ctrl-label">DOCK</span>
+        <button class="ctrl-btn" data-dock-btn="right">→ 贴右</button>
+        <button class="ctrl-btn" data-dock-btn="left">← 贴左</button>
+        <button class="ctrl-btn" data-dock-btn="top">↑ 贴上</button>
+        <button class="ctrl-btn" data-dock-btn="bottom">↓ 贴下</button>
+      </div>
+
+      <div class="ctrl-group" role="group" aria-label="状态直达">
+        <span class="ctrl-label">STATE</span>
+        <button class="ctrl-btn" data-state-btn="silent">静默隐边</button>
+        <button class="ctrl-btn" data-state-btn="standby">贴边待命</button>
+        <button class="ctrl-btn" data-state-btn="peek">Peek 横幅</button>
+        <button class="ctrl-btn" data-state-btn="expanded">完整展开</button>
+      </div>
+
+      <div class="ctrl-group" role="group" aria-label="事件模拟">
+        <span class="ctrl-label">EVENT</span>
+        <button class="ctrl-btn accent-yellow" id="btn-push-approval">+ 待审批</button>
+        <button class="ctrl-btn accent-blue" id="btn-push-finished">+ 已完成</button>
+        <button class="ctrl-btn" id="btn-clear-zero">清空 0 未读</button>
+        <button class="ctrl-btn" id="btn-reset-demo">重置演示</button>
+      </div>
+
+      <div class="ctrl-group" role="group" aria-label="刷光配色">
+        <span class="ctrl-label">刷光</span>
+        <button class="ctrl-btn" data-shutter-btn="yellow">白+黄边</button>
+        <button class="ctrl-btn" data-shutter-btn="cyan">白+青边</button>
+        <button class="ctrl-btn" data-shutter-btn="auto">随语义</button>
+        <button class="ctrl-btn" id="btn-replay-shutter" title="重播当前打开刷光">↻ 重播</button>
+      </div>
+
+      <div class="ctrl-group" role="group" aria-label="工程开关">
+        <button class="ctrl-btn" id="btn-reduced-motion">减弱动效</button>
+        <span class="ctrl-label">贴上防误触</span>
+        <select class="ctrl-select" id="sel-dwell" title="顶边跨屏防误触悬停驻留延迟">
+          <option value="320" selected>320ms</option>
+          <option value="500">500ms</option>
+          <option value="0">0ms</option>
+        </select>
+        <span class="ctrl-label">倍速</span>
+        <select class="ctrl-select" id="sel-speed" title="动效播放倍速（减速便于逐帧细看）">
+          <option value="1" selected>1.0× 正常</option>
+          <option value="2">0.5× 慢放</option>
+          <option value="4">0.25× 细看</option>
+          <option value="8">0.125× 逐帧</option>
+        </select>
+        <button class="ctrl-btn" id="btn-bg-toggle">桌面: 深色壁纸</button>
+        <button class="ctrl-btn" id="btn-scale-toggle">画布: 自适应</button>
+      </div>
+    </div>
+
+    <div class="telemetry-strip">
+      <span class="tele-item">STATE: <strong id="tele-state">standby</strong></span>
+      <span class="tele-item">DOCK: <strong id="tele-dock">right</strong></span>
+      <span class="tele-item">SHELL: <strong id="tele-size">32 × 122 px</strong></span>
+      <span class="tele-engine" id="tele-engine">
+        <span class="tele-dot"></span>
+        <span id="tele-engine-text">ENGINE: IDLE · 0% CPU</span>
+      </span>
+      <span class="tele-log" id="tele-log">READY · 点击贴边把手展开，体验单角切角、窄快门刀片与尾流时序</span>
+    </div>
+  </header>
+
+  <!-- Simulated Secondary Monitor Stage (1112×834) -->
+  <main class="stage-viewport">
+    <div class="stage-scaler" id="stage-scaler">
+      <div class="seam-indicator">
+        <span>↑ 主屏 2560×1440 跨屏边界 (Y = 1440)</span>
+        <span class="warn" id="seam-warn-text">副屏 1112×834 · rcWork 高度 786px · 任务栏 48px</span>
+      </div>
+
+      <div class="monitor-frame" id="monitor-frame" data-bg="dark">
+        <div class="desktop-work" id="desktop-work">
+          <div class="mock-app-window" aria-hidden="true">
+            <div class="mock-win-bar">
+              <span>Antigravity // Secondary Monitor Workspace</span>
+              <span>1112 × 786</span>
+            </div>
+            <div class="mock-win-body">
+              <div class="mock-line" style="width: 42%; height: 12px; opacity: 0.3;"></div>
+              <div class="mock-line" style="width: 82%;"></div>
+              <div class="mock-line" style="width: 74%;"></div>
+              <div class="mock-line" style="width: 88%;"></div>
+              <div style="height: 8px;"></div>
+              <div class="mock-line" style="width: 36%; height: 11px; opacity: 0.28;"></div>
+              <div class="mock-line" style="width: 70%;"></div>
+              <div class="mock-line" style="width: 61%;"></div>
+            </div>
+          </div>
+
+          <div class="desktop-hint">点击桌面空白处收回展开面板 · 切换「↑ 贴上」可在 0 未读静默态测试跨屏防误触驻留</div>
+
+          <div class="jump-banner" id="jump-banner" role="status" aria-live="polite">
+            <span class="jump-banner-tag">ANTIGRAVITY FOCUS</span>
+            <span class="jump-banner-text" id="jump-banner-text">Ctrl+K → --</span>
+          </div>
+
+          <!-- SINGLE CONTINUOUS MORPHING SHELL -->
+          <div id="ak-shell-wrap" data-dock="right" data-state="standby" data-tone="caution" style="width: 32px; height: 122px;">
+            <div id="ak-shell-border"></div>
+
+            <div id="ak-shell-body">
+              <!-- STATE 1: SILENT -->
+              <div class="state-view view-silent" id="view-silent" title="悬停唤醒贴边把手">
+                <div class="silent-spine"></div>
+                <div class="silent-ticks"><i></i><i></i><i></i></div>
+                <div class="silent-dwell-bar" id="silent-dwell-bar"></div>
+              </div>
+
+              <!-- STATE 2: STANDBY -->
+              <div class="state-view view-standby" id="view-standby" title="点击展开通知面板">
+                <div class="standby-v" id="standby-v">
+                  <div class="standby-v-rail"></div>
+                  <div class="standby-v-hazard hazard-yellow" id="standby-v-hazard"></div>
+                  <div class="standby-v-bay">
+                    <span class="sig-dot pulse" id="standby-v-dot"></span>
+                    <span class="standby-v-count" id="standby-v-count">03</span>
+                  </div>
+                  <div class="standby-v-tag">
+                    <span class="standby-v-code" id="standby-v-code">CAU</span>
+                    <span class="standby-chevron" id="standby-v-chev">‹</span>
+                  </div>
+                </div>
+                <div class="standby-h" id="standby-h" style="display: none;">
+                  <div class="standby-h-rail"></div>
+                  <div class="standby-h-main">
+                    <span class="sig-dot pulse" id="standby-h-dot"></span>
+                    <span class="standby-h-label" id="standby-h-label">CAUTION // 待审批</span>
+                  </div>
+                  <div class="standby-h-bay">
+                    <span class="standby-h-count" id="standby-h-count">03</span>
+                    <span class="standby-chevron" id="standby-h-chev">▾</span>
+                    <div class="standby-h-hazard hazard-yellow" id="standby-h-hazard"></div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- STATE 3: PEEK BANNER -->
+              <div class="state-view view-peek" id="view-peek">
+                <div class="peek-rail"></div>
+                <div class="peek-meta">
+                  <span class="sig-dot pulse" id="peek-dot"></span>
+                  <span class="peek-code" id="peek-code">CAUTION // 待审批</span>
+                  <span class="peek-time" id="peek-time">刚刚</span>
+                  <div class="peek-ctrl-bay" id="peek-ctrl-bay">
+                    <button class="peek-timer-close" id="peek-close-btn" title="点击关闭并忽略">
+                      <span class="peek-tc-status">
+                        <span class="peek-tc-timer" id="peek-timer-pill">6.0s</span>
+                        <span class="peek-tc-sep" aria-hidden="true">·</span>
+                        <span class="peek-tc-x" aria-hidden="true">×</span>
+                      </span>
+                      <span class="peek-tc-hover" aria-hidden="true">× 关闭</span>
+                    </button>
+                    <div class="peek-hazard hazard-yellow" id="peek-hazard"></div>
+                  </div>
+                </div>
+
+                <div class="peek-body" id="peek-body" title="点击跳转对话 (Ctrl+K) 并标为已读">
+                  <div class="peek-body-content">
+                    <div class="peek-title" id="peek-title">--</div>
+                    <div class="peek-text" id="peek-text">--</div>
+                    <div class="mini-reticles"><i class="tl"></i><i class="tr"></i><i class="bl"></i><i class="br"></i></div>
+                  </div>
+                  <span class="peek-jump-hint">↵ Ctrl+K</span>
+                  <div class="sheen-layer" id="peek-sheen"></div>
+                </div>
+
+                <div class="peek-actions">
+                  <button class="peek-action-btn" id="peek-read-btn">✓ 已读</button>
+                  <button class="peek-action-btn expand" id="peek-expand-btn">展开全部 (5) ▸</button>
+                  <div class="jump-ribbon" id="peek-ribbon">↵ CTRL+K // 正在跳转</div>
+                </div>
+                <div class="peek-progress-track">
+                  <div class="peek-progress-fill" id="peek-progress-fill"></div>
+                </div>
+              </div>
+
+              <!-- STATE 4: EXPANDED UNIFIED PANEL -->
+              <div class="state-view view-expanded" id="view-expanded">
+                <div class="exp-header" id="exp-header" role="button" tabindex="0" aria-label="点击收起通知面板" title="点击整栏收起贴边">
+                  <div class="exp-header-rail"></div>
+                  <div class="exp-header-title-wrap">
+                    <div class="exp-kicker">
+                      <span class="exp-kicker-left">
+                        <span class="sig-dot pulse" id="exp-dot"></span>
+                        <span>PATS // NOTIF</span>
+                      </span>
+                      <span class="exp-collapse-cue" id="exp-collapse-cue">
+                        <span class="exp-cue-text">收起</span>
+                        <span class="exp-cue-arrow" id="exp-collapse-arrow">›</span>
+                      </span>
+                    </div>
+                    <div class="exp-title">反重力通知</div>
+                  </div>
+                  <div class="exp-bay">
+                    <div class="exp-bay-metric">
+                      <span class="exp-bay-num" id="exp-bay-num">03</span>
+                      <span class="exp-bay-label" id="exp-bay-label">CAUTION</span>
+                    </div>
+                    <div class="exp-bay-hazard hazard-yellow" id="exp-bay-hazard"></div>
+                  </div>
+                  <div class="exp-header-hover-bar" aria-hidden="true"></div>
+                </div>
+
+                <div class="exp-list-wrap">
+                  <div class="exp-watermark" aria-hidden="true">PATS</div>
+                  <div class="exp-list" id="exp-list"></div>
+                </div>
+
+                <div class="exp-toolbar">
+                  <button class="ak-btn-chamfer is-on" id="btn-auto-jump" title="点击卡片时自动发送 Ctrl+K 跳转对话">
+                    <span class="ak-btn-chamfer-inner"><span>自动跳转</span></span>
+                  </button>
+                  <button class="ak-btn-chamfer is-on" id="btn-peek-autohide" title="开启：Peek 横幅倒计时自动收回贴边；关闭：Peek 横幅常驻显示 PIN">
+                    <span class="ak-btn-chamfer-inner"><span>自动隐藏</span></span>
+                  </button>
+                  <button class="ak-btn-chamfer" id="btn-mark-all-read">
+                    <span class="ak-btn-chamfer-inner"><span>全部已读</span></span>
+                  </button>
+                  <button class="ak-btn-chamfer push-end" id="btn-clear-all">
+                    <span class="ak-btn-chamfer-inner"><span>清空</span></span>
+                  </button>
+                </div>
+
+                <div class="exp-footer">
+                  <span class="footer-live"><i class="footer-led"></i>WPN // LIVE</span>
+                  <span id="exp-footer-meta">SYNC OK · DOCK:R</span>
+                </div>
+              </div>
+
+              <!-- White Parallelogram Shutter Stage & Signal Line Wipe -->
+              <div class="ak-shutter-stage" id="ak-shutter-stage" aria-hidden="true">
+                <div class="ak-shutter" id="ak-shutter"></div>
+              </div>
+              <div class="ak-signal-wipe" id="ak-signal-wipe"></div>
+            </div>
+
+            <!-- Outset Calibration Lock Frame (op-lock semantics) -->
+            <div id="ak-calib-reticles" aria-hidden="true">
+              <span class="r-tl"></span>
+              <span class="r-tr"></span>
+              <span class="r-bl"></span>
+              <span class="r-br"></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Windows 11 Taskbar (48px) -->
+        <div class="win-taskbar">
+          <div class="taskbar-center">
+            <div class="tb-icon">⊞</div>
+            <div class="tb-icon active">AG</div>
+            <div class="tb-icon">⌘</div>
+            <div class="tb-icon">□</div>
+          </div>
+          <div class="taskbar-tray">
+            <button class="tray-app-btn" id="tray-toggle-btn" title="agy-notif-bar 托盘图标：切换展开 / 收起">PA</button>
+            <div class="tray-clock">
+              <div>23:57</div>
+              <div>2026/12/29</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+<script>
+(() => {
+  'use strict';
+
+  /* =====================================================================
+   *  Compact 4-Edge Dimension Table (1112×834 monitor, rcWork 1112×786)
+   * ===================================================================== */
+  const DIMS = {
+    right:  { silent: { w: 8,  h: 72 }, standby: { w: 32,  h: 122 }, peekW: 276, expanded: { w: 288, h: 372 } },
+    left:   { silent: { w: 8,  h: 72 }, standby: { w: 32,  h: 122 }, peekW: 276, expanded: { w: 288, h: 372 } },
+    top:    { silent: { w: 78, h: 10 }, standby: { w: 188, h: 28  }, peekW: 294, expanded: { w: 300, h: 364 } },
+    bottom: { silent: { w: 78, h: 10 }, standby: { w: 188, h: 28  }, peekW: 294, expanded: { w: 300, h: 364 } },
+  };
+
+  const CHEVRONS = {
+    right:  { open: '‹', close: '›' },
+    left:   { open: '›', close: '‹' },
+    top:    { open: '▾', close: '▴' },
+    bottom: { open: '▴', close: '▾' },
+  };
+
+  const DOCK_CODES = { right: 'R', left: 'L', top: 'T', bottom: 'B' };
+
+  const PEEK_DURATION_MS = 6000;
+  const SILENT_RETURN_GRACE_MS = 380;
+
+  /* =====================================================================
+   *  Seed Notifications
+   * ===================================================================== */
+  function createInitialItems() {
+    return [
+      {
+        id: 'n-1',
+        kind: 'approval',
+        title: '请求授权 · Speaker Volume Button Repair',
+        body: 'Stop-Process -Name agy-notif-bar -Force; cargo test --quiet',
+        isCmd: true,
+        time: '刚刚',
+        read: false,
+      },
+      {
+        id: 'n-2',
+        kind: 'finished',
+        title: 'UI Redesign And Animation Concepts',
+        body: '会话已完成，点击跳转对话',
+        isCmd: false,
+        time: '2分钟前',
+        read: false,
+      },
+      {
+        id: 'n-3',
+        kind: 'finished',
+        title: 'Split Screen Text Alignment Issue',
+        body: '会话已完成，点击跳转对话',
+        isCmd: false,
+        time: '9分钟前',
+        read: false,
+      },
+      {
+        id: 'n-4',
+        kind: 'finished',
+        title: '桌面音频可视化频谱性能影响',
+        body: '会话已完成，点击跳转对话',
+        isCmd: false,
+        time: '24分钟前',
+        read: true,
+      },
+      {
+        id: 'n-5',
+        kind: 'approval',
+        title: '请求授权 · UI Optimization And Workflow',
+        body: 'ak-ui.yyj.moe/components/ak-notice',
+        isCmd: true,
+        time: '41分钟前',
+        read: true,
+      },
+    ];
+  }
+
+  const SIM_POOL = {
+    approval: [
+      {
+        title: '请求授权 · 4-Edge Docking Prototype',
+        body: 'Get-ChildItem -Path docs -Filter "*.html" | Select-Object Name',
+        isCmd: true,
+      },
+      {
+        title: '请求授权 · Direct2D Morph Scheduler',
+        body: 'cargo build --release --manifest-path D:\\antigravity\\agy-notif-bar\\Cargo.toml',
+        isCmd: true,
+      },
+      {
+        title: '请求授权 · Web Style Reference Check',
+        body: 'ak-ui.yyj.moe/components/ak-notice.html',
+        isCmd: true,
+      },
+    ],
+    finished: [
+      {
+        title: 'UI Redesign And Animation Concepts',
+        body: '会话已完成，点击跳转对话',
+        isCmd: false,
+      },
+      {
+        title: 'PATS Toast Monitor Reliability Patch',
+        body: '会话已完成，点击跳转对话',
+        isCmd: false,
+      },
+      {
+        title: 'Multi-Monitor DPI Calibration Notes',
+        body: '会话已完成，点击跳转对话',
+        isCmd: false,
+      },
+    ],
+  };
+
+  /* =====================================================================
+   *  Application State
+   * ===================================================================== */
+  const state = {
+    dock: 'right',
+    view: 'standby',          // 'silent' | 'standby' | 'peek' | 'expanded'
+    items: createInitialItems(),
+    peekItemId: 'n-1',
+    autoJump: true,
+    peekAutoHide: true,
+    reducedMotion: window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+    topDwellMs: 320,
+    bgMode: 'dark',
+    scaleMode: 'fit',
+    stageScale: 1,
+    motionScale: 1,
+    shutterStyle: 'auto',     // 'yellow' | 'cyan' | 'auto'
+    lastExpandOrigin: null,   // { x, y } inside target stage coords
+    pointerInsideShell: false,
+    peekHoverHold: false,
+    peekRemainingMs: PEEK_DURATION_MS,
+    peekLastTs: 0,
+    silentGraceUntil: 0,
+    dwellActive: false,
+    dwellStartTs: 0,
+    dwellDurationMs: 0,
+    countAnim: null,          // { from, target, startTs, delayMs, durationMs }
+    fxBusyUntil: 0,
+    busyLock: false,
+    activeTimers: new Set(),
+    rafId: 0,
+    simSeq: 10,
+    jumpBannerTimer: 0,
+  };
+
+  /* =====================================================================
+   *  DOM References
+   * ===================================================================== */
+  const el = {
+    root: document.documentElement,
+    monitor: document.getElementById('monitor-frame'),
+    desktop: document.getElementById('desktop-work'),
+    shell: document.getElementById('ak-shell-wrap'),
+    shutterStage: document.getElementById('ak-shutter-stage'),
+    shutter: document.getElementById('ak-shutter'),
+    signalWipe: document.getElementById('ak-signal-wipe'),
+    reticles: document.getElementById('ak-calib-reticles'),
+    silentView: document.getElementById('view-silent'),
+    silentDwellBar: document.getElementById('silent-dwell-bar'),
+    standbyView: document.getElementById('view-standby'),
+    standbyV: document.getElementById('standby-v'),
+    standbyVHazard: document.getElementById('standby-v-hazard'),
+    standbyVDot: document.getElementById('standby-v-dot'),
+    standbyVCount: document.getElementById('standby-v-count'),
+    standbyVCode: document.getElementById('standby-v-code'),
+    standbyVChev: document.getElementById('standby-v-chev'),
+    standbyH: document.getElementById('standby-h'),
+    standbyHHazard: document.getElementById('standby-h-hazard'),
+    standbyHDot: document.getElementById('standby-h-dot'),
+    standbyHLabel: document.getElementById('standby-h-label'),
+    standbyHCount: document.getElementById('standby-h-count'),
+    standbyHChev: document.getElementById('standby-h-chev'),
+    peekView: document.getElementById('view-peek'),
+    peekDot: document.getElementById('peek-dot'),
+    peekCode: document.getElementById('peek-code'),
+    peekTime: document.getElementById('peek-time'),
+    peekTimerPill: document.getElementById('peek-timer-pill'),
+    peekHazard: document.getElementById('peek-hazard'),
+    peekCloseBtn: document.getElementById('peek-close-btn'),
+    peekBody: document.getElementById('peek-body'),
+    peekTitle: document.getElementById('peek-title'),
+    peekText: document.getElementById('peek-text'),
+    peekSheen: document.getElementById('peek-sheen'),
+    peekRibbon: document.getElementById('peek-ribbon'),
+    peekReadBtn: document.getElementById('peek-read-btn'),
+    peekExpandBtn: document.getElementById('peek-expand-btn'),
+    peekProgressFill: document.getElementById('peek-progress-fill'),
+    expView: document.getElementById('view-expanded'),
+    expDot: document.getElementById('exp-dot'),
+    expBayHazard: document.getElementById('exp-bay-hazard'),
+    expBayNum: document.getElementById('exp-bay-num'),
+    expBayLabel: document.getElementById('exp-bay-label'),
+    expHeader: document.getElementById('exp-header'),
+    expCollapseArrow: document.getElementById('exp-collapse-arrow'),
+    btnAutoJump: document.getElementById('btn-auto-jump'),
+    btnPeekAutoHide: document.getElementById('btn-peek-autohide'),
+    btnMarkAllRead: document.getElementById('btn-mark-all-read'),
+    btnClearAll: document.getElementById('btn-clear-all'),
+    expList: document.getElementById('exp-list'),
+    expFooterMeta: document.getElementById('exp-footer-meta'),
+    jumpBanner: document.getElementById('jump-banner'),
+    jumpBannerText: document.getElementById('jump-banner-text'),
+    trayToggleBtn: document.getElementById('tray-toggle-btn'),
+    teleState: document.getElementById('tele-state'),
+    teleDock: document.getElementById('tele-dock'),
+    teleSize: document.getElementById('tele-size'),
+    teleEngine: document.getElementById('tele-engine'),
+    teleEngineText: document.getElementById('tele-engine-text'),
+    teleLog: document.getElementById('tele-log'),
+    btnReducedMotion: document.getElementById('btn-reduced-motion'),
+    selDwell: document.getElementById('sel-dwell'),
+    selSpeed: document.getElementById('sel-speed'),
+    btnBgToggle: document.getElementById('btn-bg-toggle'),
+    btnScaleToggle: document.getElementById('btn-scale-toggle'),
+    seamWarnText: document.getElementById('seam-warn-text'),
+  };
+
+  /* =====================================================================
+   *  Helpers
+   * ===================================================================== */
+  function unreadItems() {
+    return state.items.filter(i => !i.read);
+  }
+
+  function hasUnreadApproval() {
+    return state.items.some(i => !i.read && i.kind === 'approval');
+  }
+
+  function getShellTone() {
+    if (state.view === 'peek') {
+      const p = state.items.find(i => i.id === state.peekItemId);
+      if (p) return p.kind === 'approval' ? 'caution' : 'unread';
+    }
+    const u = unreadItems();
+    if (u.length === 0) return 'standby';
+    return hasUnreadApproval() ? 'caution' : 'unread';
+  }
+
+  function pad2(n) {
+    return String(Math.max(0, Math.round(n))).padStart(2, '0');
+  }
+
+  function hazardClass(tone) {
+    if (tone === 'caution') return 'hazard-yellow';
+    if (tone === 'unread')  return 'hazard-blue';
+    return 'hazard-gray';
+  }
+
+  function setHazard(node, tone) {
+    node.classList.remove('hazard-yellow', 'hazard-blue', 'hazard-gray');
+    node.classList.add(hazardClass(tone));
+  }
+
+  function logAction(msg) {
+    el.teleLog.textContent = msg;
+  }
+
+  function markFxWindow(durationMs) {
+    if (state.reducedMotion) return;
+    state.fxBusyUntil = Math.max(state.fxBusyUntil, performance.now() + durationMs);
+    requestEngineTick();
+  }
+
+  function scheduleTimeout(fn, ms) {
+    const id = window.setTimeout(() => {
+      state.activeTimers.delete(id);
+      fn();
+      requestEngineTick();
+    }, ms);
+    state.activeTimers.add(id);
+    requestEngineTick();
+    return id;
+  }
+
+  function clearPendingTransitions() {
+    for (const id of state.activeTimers) {
+      window.clearTimeout(id);
+    }
+    state.activeTimers.clear();
+    state.busyLock = false;
+    state.countAnim = null;
+    state.fxBusyUntil = 0;
+    el.shell.classList.remove('is-collapsing', 'is-waking');
+    el.expView.classList.remove('is-retreating', 'is-pending-reveal');
+    el.peekView.classList.remove('is-retreating', 'is-pending-reveal');
+    el.peekBody.classList.remove('is-body-retract');
+    el.standbyView.classList.remove('play-wake-clip', 'play-retract-clip', 'is-pending-reveal');
+    el.silentView.classList.remove('is-pending-reveal');
+    el.peekRibbon.classList.remove('is-visible', 'tone-info', 'tone-muted');
+    el.peekCloseBtn.classList.remove('is-locked');
+    el.expList.classList.remove('is-jumping');
+    el.reticles.className = '';
+    requestEngineTick();
+  }
+
+  function ms(base) {
+    return Math.round(base * state.motionScale);
+  }
+
+  /* Left/right FX direction derived from dock wall, or screen horizontal half for top/bottom */
+  function getFxSide() {
+    if (state.dock === 'left') return 'left';
+    if (state.dock === 'right') return 'right';
+    const deskW = el.desktop.clientWidth || 1112;
+    const shellCenterX = el.shell.offsetLeft + (el.shell.offsetWidth * 0.5);
+    return shellCenterX < deskW * 0.5 ? 'left' : 'right';
+  }
+
+  function isHorizontalDock() {
+    return state.dock === 'top' || state.dock === 'bottom';
+  }
+
+  function updateViewportScale() {
+    if (state.scaleMode === 'native') {
+      state.stageScale = 1;
+      el.root.style.setProperty('--stage-scale', '1');
+      el.btnScaleToggle.textContent = '画布: 1:1 原尺寸';
+      el.btnScaleToggle.classList.add('active-blue');
+      return;
+    }
+    const headerH = document.getElementById('bench-header').offsetHeight || 96;
+    const availW = window.innerWidth - 36;
+    const availH = window.innerHeight - headerH - 52;
+    const scale = Math.min(1, Math.max(0.55, Math.min(availW / 1112, availH / 856)));
+    state.stageScale = scale;
+    el.root.style.setProperty('--stage-scale', scale.toFixed(3));
+    el.btnScaleToggle.textContent = `画布: 自适应 (${Math.round(scale * 100)}%)`;
+    el.btnScaleToggle.classList.remove('active-blue');
+  }
+
+  /* =====================================================================
+   *  On-Demand rAF Engine (IDLE · 0% CPU when settled)
+   * ===================================================================== */
+  function needsEngineLoop() {
+    if (state.view === 'peek' && state.peekAutoHide && !state.peekHoverHold && !state.busyLock) return true;
+    if (state.dwellActive) return true;
+    if (state.silentGraceUntil > 0) return true;
+    if (state.countAnim !== null) return true;
+    if (state.fxBusyUntil > performance.now()) return true;
+    return false;
+  }
+
+  function updateEngineTelemetry() {
+    const active = needsEngineLoop() || state.activeTimers.size > 0 || state.busyLock;
+    el.teleEngine.classList.toggle('is-active', active);
+    el.teleEngineText.textContent = active ? 'ENGINE: ACTIVE · rAF' : 'ENGINE: IDLE · 0% CPU';
+  }
+
+  function requestEngineTick() {
+    updateEngineTelemetry();
+    if (!needsEngineLoop()) {
+      if (state.rafId) {
+        cancelAnimationFrame(state.rafId);
+        state.rafId = 0;
+      }
+      return;
+    }
+    if (!state.rafId) {
+      state.rafId = requestAnimationFrame(engineFrame);
+    }
+  }
+
+  function engineFrame(now) {
+    state.rafId = 0;
+
+    // 1. Top-edge anti-cross-screen dwell charge
+    if (state.dwellActive) {
+      const elapsed = now - state.dwellStartTs;
+      const ratio = state.dwellDurationMs <= 0 ? 1 : Math.min(1, elapsed / state.dwellDurationMs);
+      el.silentDwellBar.style.transform = `scaleX(${ratio.toFixed(3)})`;
+      if (ratio >= 1) {
+        state.dwellActive = false;
+        el.silentDwellBar.style.transform = 'scaleX(0)';
+        logAction(`贴上防误触驻留完成 (${state.dwellDurationMs}ms) → 唤醒待命把手`);
+        transitionTo('standby', { fx: 'wake' });
+      }
+    }
+
+    // 2. Grace timer to contract hover-woken standby (0 unread) back to silent
+    if (state.silentGraceUntil > 0 && now >= state.silentGraceUntil) {
+      state.silentGraceUntil = 0;
+      if (state.view === 'standby' && unreadItems().length === 0 && !state.pointerInsideShell && !state.busyLock) {
+        logAction('0 未读移开鼠标 → 方向收回静默隐边');
+        collapseStandbyToSilent();
+      }
+    }
+
+    // 3. Cubic ease-out numeric count animation (supports count-up AND count-down)
+    if (state.countAnim) {
+      const anim = state.countAnim;
+      const t = now - anim.startTs - anim.delayMs;
+      if (t >= 0) {
+        const r = Math.min(1, t / anim.durationMs);
+        const eased = 1 - Math.pow(1 - r, 3);
+        const val = anim.from + (anim.target - anim.from) * eased;
+        el.expBayNum.textContent = pad2(val);
+        if (r >= 1) {
+          el.expBayNum.textContent = pad2(anim.target);
+          state.countAnim = null;
+        }
+      } else {
+        el.expBayNum.textContent = pad2(anim.from);
+      }
+    }
+
+    // 4. Peek countdown timer (freezes cleanly during HOLD / LOCK / PIN)
+    if (state.view === 'peek' && state.peekAutoHide && !state.peekHoverHold && !state.busyLock) {
+      if (state.peekLastTs === 0) state.peekLastTs = now;
+      const dt = Math.min(100, Math.max(0, now - state.peekLastTs));
+      state.peekLastTs = now;
+      state.peekRemainingMs = Math.max(0, state.peekRemainingMs - dt);
+      renderPeekTimer();
+
+      if (state.peekRemainingMs <= 0) {
+        triggerPeekDisappear('timeout');
+      }
+    } else {
+      state.peekLastTs = 0;
+    }
+
+    requestEngineTick();
+  }
+
+  /* =====================================================================
+   *  FX Trigger Helpers
+   * ===================================================================== */
+  function restartClass(node, className) {
+    node.classList.remove(className);
+    void node.offsetWidth;
+    node.classList.add(className);
+  }
+
+  /* =====================================================================
+   *  White Parallelogram Shutter Palette & Unified 35° Click-Origin Engine
+   * ===================================================================== */
+  function getShutterPalette() {
+    const YELLOW = {
+      stroke: '#FFD802',
+      keyline: 'rgba(181, 142, 0, 0.62)',
+      tint: 'rgba(255, 216, 2, 0.18)',
+      label: '白+黄边',
+    };
+    const CYAN = {
+      stroke: '#0098DC',
+      keyline: 'rgba(0, 115, 161, 0.55)',
+      tint: 'rgba(34, 187, 255, 0.18)',
+      label: '白+青边',
+    };
+    const ORANGE = {
+      stroke: '#F6540E',
+      keyline: 'rgba(195, 62, 5, 0.55)',
+      tint: 'rgba(246, 84, 14, 0.14)',
+      label: '白+橙边',
+    };
+    if (state.shutterStyle === 'yellow') return YELLOW;
+    if (state.shutterStyle === 'cyan') return CYAN;
+    const tone = getShellTone();
+    if (tone === 'caution') return YELLOW;
+    if (tone === 'unread') return CYAN;
+    return ORANGE;
+  }
+
+  function applyShutterPalette() {
+    const p = getShutterPalette();
+    el.shell.style.setProperty('--sw-stroke', p.stroke);
+    el.shell.style.setProperty('--sw-keyline', p.keyline);
+    el.shell.style.setProperty('--sw-tint', p.tint);
+    return p;
+  }
+
+  function getTargetStageDims(targetView) {
+    const d = DIMS[state.dock];
+    if (targetView === 'peek') {
+      const innerW = isHorizontalDock() ? (d.peekW - 4) : (d.peekW - 2);
+      const borderH = isHorizontalDock() ? 2 : 4;
+      return { w: innerW, h: Math.max(96, measurePeekHeight() - borderH) };
+    }
+    return isHorizontalDock() ? { w: 296, h: 362 } : { w: 286, h: 368 };
+  }
+
+  function getCanonicalOrigin(w, h) {
+    if (state.dock === 'right')  return { x: w, y: 0 };
+    if (state.dock === 'left')   return { x: 0, y: 0 };
+    if (state.dock === 'top')    return { x: w, y: 0 };
+    return { x: w, y: h };
+  }
+
+  /* Must be called BEFORE renderAll() resizes #ak-shell-wrap */
+  function captureClickInTargetStage(clickEvent, targetView) {
+    const { w, h } = getTargetStageDims(targetView);
+    if (!clickEvent || typeof clickEvent.clientX !== 'number' || typeof clickEvent.clientY !== 'number') {
+      return getCanonicalOrigin(w, h);
+    }
+    const rect = el.shell.getBoundingClientRect();
+    const scale = state.stageScale || 1;
+    let cx, cy;
+    if (state.dock === 'right' || state.dock === 'top') {
+      cx = w - (rect.right - clickEvent.clientX) / scale;
+      cy = (clickEvent.clientY - rect.top) / scale;
+    } else if (state.dock === 'left') {
+      cx = (clickEvent.clientX - rect.left) / scale;
+      cy = (clickEvent.clientY - rect.top) / scale;
+    } else {
+      cx = w - (rect.right - clickEvent.clientX) / scale;
+      cy = h - (rect.bottom - clickEvent.clientY) / scale;
+    }
+    return {
+      x: Math.max(0, Math.min(w, cx)),
+      y: Math.max(0, Math.min(h, cy)),
+    };
+  }
+
+  /* Sweeps a white accent-stroked parallelogram at a UNIFIED ±35° angle
+   * from the click origin toward the farthest opposite-wall corner. */
+  function playDiagonalShutter(mode, targetView, originPt) {
+    if (state.reducedMotion) return;
+    const { w, h } = getTargetStageDims(targetView);
+    const sx = originPt ? Math.max(0, Math.min(w, originPt.x)) : getCanonicalOrigin(w, h).x;
+    const sy = originPt ? Math.max(0, Math.min(h, originPt.y)) : getCanonicalOrigin(w, h).y;
+
+    let ex, ey;
+    if (state.dock === 'right') {
+      ex = 0;
+      ey = sy <= h * 0.5 ? h : 0;
+    } else if (state.dock === 'left') {
+      ex = w;
+      ey = sy <= h * 0.5 ? h : 0;
+    } else if (state.dock === 'top') {
+      ex = getFxSide() === 'right' ? 0 : w;
+      ey = h;
+    } else {
+      ex = getFxSide() === 'right' ? 0 : w;
+      ey = 0;
+    }
+
+    const dirX = ex === sx ? (state.dock === 'left' ? 1 : -1) : (ex < sx ? -1 : 1);
+    const dirY = ey === sy ? (state.dock === 'bottom' ? -1 : 1) : (ey < sy ? -1 : 1);
+
+    const ANGLE_DEG = 35;
+    const rad = ANGLE_DEG * Math.PI / 180;
+    let ux = dirX * Math.cos(rad);
+    let uy = dirY * Math.sin(rad);
+    const rotDeg = (dirX * dirY < 0) ? -ANGLE_DEG : ANGLE_DEG;
+
+    if (mode === 'close') {
+      ux = -ux;
+      uy = -uy;
+    }
+
+    const bw = mode === 'close' ? 38 : (targetView === 'peek' ? 52 : 64);
+    const projs = [0, w * ux, h * uy, w * ux + h * uy];
+    const sMin = Math.min(...projs);
+    const sMax = Math.max(...projs);
+    const sMid = (w * 0.5) * ux + (h * 0.5) * uy;
+
+    let sStart, sEnd;
+    if (mode === 'open') {
+      const sClick = sx * ux + sy * uy;
+      sStart = sClick - bw * 0.45;
+      sEnd = sMax + bw * 0.65;
+    } else {
+      sStart = sMin - bw * 0.55;
+      sEnd = sMax + bw * 0.55;
+    }
+
+    const x0 = w * 0.5 + (sStart - sMid) * ux;
+    const y0 = h * 0.5 + (sStart - sMid) * uy;
+    const x1 = w * 0.5 + (sEnd - sMid) * ux;
+    const y1 = h * 0.5 + (sEnd - sMid) * uy;
+
+    applyShutterPalette();
+    el.shutterStage.style.width = `${w}px`;
+    el.shutterStage.style.height = `${h}px`;
+
+    el.shutter.style.setProperty('--sw-bw', `${bw}px`);
+    el.shutter.style.setProperty('--sw-x0', `${x0.toFixed(1)}px`);
+    el.shutter.style.setProperty('--sw-y0', `${y0.toFixed(1)}px`);
+    el.shutter.style.setProperty('--sw-x1', `${x1.toFixed(1)}px`);
+    el.shutter.style.setProperty('--sw-y1', `${y1.toFixed(1)}px`);
+    el.shutter.style.setProperty('--sw-rot', `${rotDeg}deg`);
+    el.shutter.style.setProperty('--sw-dur', `${mode === 'close' ? ms(260) : ms(440)}ms`);
+    el.shutter.style.setProperty('--sw-ease', mode === 'close' ? 'cubic-bezier(0.55, 0, 0.35, 1)' : 'cubic-bezier(0.36, 0.04, 0.22, 1)');
+
+    el.shutter.className = mode === 'close' ? 'ak-shutter is-close' : 'ak-shutter';
+    void el.shutter.offsetWidth;
+    el.shutter.classList.add('play-sweep');
+  }
+
+  function playExpandFx(targetView, originPt) {
+    if (state.reducedMotion) return;
+    el.shell.dataset.fxSide = getFxSide();
+    playDiagonalShutter('open', targetView, originPt);
+
+    el.signalWipe.className = 'ak-signal-wipe';
+    restartClass(el.signalWipe, 'play-x');
+
+    el.reticles.className = '';
+    restartClass(el.reticles, 'play-lock');
+
+    if (targetView === 'expanded') {
+      restartClass(el.expView, 'play-wake');
+      state.countAnim = {
+        from: 0,
+        target: unreadItems().length,
+        startTs: performance.now(),
+        delayMs: ms(200),
+        durationMs: ms(300),
+      };
+    } else if (targetView === 'peek') {
+      restartClass(el.peekView, 'play-wake');
+    }
+
+    markFxWindow(ms(640));
+  }
+
+  function playCloseBlade(sourceView) {
+    if (state.reducedMotion) return;
+    const tv = sourceView === 'peek' ? 'peek' : 'expanded';
+    playDiagonalShutter('close', tv, state.lastExpandOrigin);
+    markFxWindow(ms(300));
+  }
+
+  function playStandbyWakeClip() {
+    if (state.reducedMotion) return;
+    el.standbyView.classList.remove('play-retract-clip');
+    restartClass(el.standbyView, 'play-wake-clip');
+    markFxWindow(ms(220));
+  }
+
+  function playJumpLockReticles() {
+    if (state.reducedMotion) return;
+    el.reticles.className = '';
+    restartClass(el.reticles, 'play-jump-lock');
+    markFxWindow(ms(280));
+  }
+
+  function playPeekSheen() {
+    if (state.reducedMotion) return;
+    restartClass(el.peekSheen, 'play-sheen');
+    markFxWindow(ms(400));
+  }
+
+  function triggerHeaderCountTick(fromOverride) {
+    const target = unreadItems().length;
+    if (state.reducedMotion) {
+      el.expBayNum.textContent = pad2(target);
+      return;
+    }
+    const currentShown = Number.parseInt(el.expBayNum.textContent, 10);
+    const from = Number.isFinite(fromOverride) ? fromOverride : (Number.isFinite(currentShown) ? currentShown : target);
+    state.countAnim = {
+      from,
+      target,
+      startTs: performance.now(),
+      delayMs: 0,
+      durationMs: ms(260),
+    };
+    requestEngineTick();
+  }
+
+  /* =====================================================================
+   *  Rendering
+   * ===================================================================== */
+  function renderPeekTimer(forceLabel = null) {
+    const isLocked = forceLabel === 'LOCK';
+    if (forceLabel) {
+      const ratio = Math.max(0, Math.min(1, state.peekRemainingMs / PEEK_DURATION_MS));
+      el.peekProgressFill.style.transform = `scaleX(${ratio.toFixed(4)})`;
+      el.peekProgressFill.classList.toggle('is-hold', isLocked || state.peekHoverHold);
+      el.peekTimerPill.textContent = forceLabel;
+      el.peekCloseBtn.classList.toggle('is-locked', isLocked);
+      el.peekCloseBtn.classList.toggle('is-hold', !isLocked);
+      el.peekCloseBtn.classList.remove('is-pinned');
+    } else if (!state.peekAutoHide) {
+      el.peekProgressFill.style.transform = 'scaleX(1)';
+      el.peekProgressFill.classList.remove('is-hold');
+      el.peekTimerPill.textContent = 'PIN';
+      el.peekCloseBtn.classList.add('is-pinned');
+      el.peekCloseBtn.classList.remove('is-hold', 'is-locked');
+    } else if (state.peekHoverHold) {
+      const ratio = Math.max(0, Math.min(1, state.peekRemainingMs / PEEK_DURATION_MS));
+      el.peekProgressFill.style.transform = `scaleX(${ratio.toFixed(4)})`;
+      el.peekProgressFill.classList.add('is-hold');
+      el.peekTimerPill.textContent = 'HOLD';
+      el.peekCloseBtn.classList.add('is-hold');
+      el.peekCloseBtn.classList.remove('is-locked', 'is-pinned');
+    } else {
+      const ratio = Math.max(0, Math.min(1, state.peekRemainingMs / PEEK_DURATION_MS));
+      el.peekProgressFill.style.transform = `scaleX(${ratio.toFixed(4)})`;
+      el.peekProgressFill.classList.remove('is-hold');
+      el.peekTimerPill.textContent = `${(state.peekRemainingMs / 1000).toFixed(1)}s`;
+      el.peekCloseBtn.classList.remove('is-hold', 'is-locked', 'is-pinned');
+    }
+  }
+
+  function renderStandby() {
+    const unread = unreadItems();
+    const count = unread.length;
+    const tone = getShellTone();
+    const horiz = isHorizontalDock();
+
+    el.standbyV.style.display = horiz ? 'none' : 'flex';
+    el.standbyH.style.display = horiz ? 'flex' : 'none';
+
+    const codeV = tone === 'caution' ? 'CAU' : tone === 'unread' ? 'NEW' : 'RDY';
+    const labelH = tone === 'caution' ? 'CAUTION // 待审批' : tone === 'unread' ? 'UNREAD // 新完成' : 'STANDBY // 待机';
+
+    setHazard(el.standbyVHazard, tone);
+    setHazard(el.standbyHHazard, tone);
+    el.standbyVCount.textContent = pad2(count);
+    el.standbyHCount.textContent = pad2(count);
+    el.standbyVCode.textContent = codeV;
+    el.standbyHLabel.textContent = labelH;
+    el.standbyVChev.textContent = CHEVRONS[state.dock].open;
+    el.standbyHChev.textContent = CHEVRONS[state.dock].open;
+
+    const pulse = tone === 'caution' && !state.reducedMotion;
+    el.standbyVDot.classList.toggle('pulse', pulse);
+    el.standbyHDot.classList.toggle('pulse', pulse);
+  }
+
+  function renderPeekContent() {
+    const item = state.items.find(i => i.id === state.peekItemId) || unreadItems()[0] || state.items[0];
+    if (!item) return;
+
+    state.peekItemId = item.id;
+    const tone = item.kind === 'approval' ? 'caution' : 'unread';
+    el.peekCode.textContent = item.kind === 'approval' ? 'CAUTION // 待审批' : 'RI // 已完成';
+    el.peekTime.textContent = item.time;
+    el.peekTitle.textContent = item.title;
+    el.peekText.textContent = item.body;
+    el.peekText.className = item.isCmd ? 'cmd-strip' : 'peek-text';
+    setHazard(el.peekHazard, tone);
+    el.peekDot.classList.toggle('pulse', tone === 'caution' && !state.reducedMotion);
+    el.peekExpandBtn.textContent = `展开全部 (${state.items.length}) ▸`;
+    renderPeekTimer();
+  }
+
+  /* Match exact #ak-shell-body inner width (2px border on protruding walls, 0 on docked wall) */
+  function measurePeekHeight() {
+    const d = DIMS[state.dock];
+    const innerW = isHorizontalDock() ? (d.peekW - 4) : (d.peekW - 2);
+    el.peekView.style.width = `${innerW}px`;
+    const h = Math.ceil(el.peekView.scrollHeight);
+    const borderH = isHorizontalDock() ? 2 : 4;
+    return Math.min(164, h + borderH);
+  }
+
+  function syncExpandedHeaderMeta() {
+    const unread = unreadItems();
+    const tone = getShellTone();
+    if (!state.countAnim) {
+      el.expBayNum.textContent = pad2(unread.length);
+    }
+    el.expBayLabel.textContent = tone === 'caution' ? 'CAUTION' : tone === 'unread' ? 'UNREAD' : 'STANDBY';
+    setHazard(el.expBayHazard, tone);
+    el.expDot.classList.toggle('pulse', tone === 'caution' && !state.reducedMotion);
+    el.expCollapseArrow.textContent = CHEVRONS[state.dock].close;
+    el.expFooterMeta.textContent = `SYNC OK · DOCK:${DOCK_CODES[state.dock]}`;
+    el.btnAutoJump.classList.toggle('is-on', state.autoJump);
+    el.btnPeekAutoHide.classList.toggle('is-on', state.peekAutoHide);
+    el.shell.dataset.tone = tone;
+    renderStandby();
+  }
+
+  function applyCardStateInPlace(wrapEl, item) {
+    const card = wrapEl.querySelector('.notif-card');
+    const codeEl = wrapEl.querySelector('.card-code');
+    const btnEl = wrapEl.querySelector('.card-read-btn');
+    const ticksEl = wrapEl.querySelector('.card-log-ticks');
+    if (!card || !codeEl || !btnEl) return;
+
+    const toneClass = item.read ? 'is-read' : (item.kind === 'approval' ? 'tone-caution' : 'tone-unread');
+    wrapEl.classList.toggle('is-read', item.read);
+    card.classList.remove('is-read', 'tone-caution', 'tone-unread');
+    card.classList.add(toneClass);
+
+    codeEl.textContent = item.read
+      ? (item.kind === 'approval' ? 'READ // 待审批' : 'READ // 已完成')
+      : (item.kind === 'approval' ? 'CAUTION // 待审批' : 'RI // 已完成');
+    btnEl.textContent = item.read ? '↺ 未读' : '✓ 已读';
+    if (ticksEl) ticksEl.textContent = item.isCmd ? 'CMD' : 'LOG';
+  }
+
+  function renderExpanded(withStagger = false, revealTopOnly = false) {
+    syncExpandedHeaderMeta();
+
+    const list = el.expList;
+    list.innerHTML = '';
+
+    if (state.items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-plate';
+      empty.innerHTML = '<div class="empty-plate-code">STANDBY // 暂无通知</div><div class="empty-plate-sub">等待 Antigravity 通知到达</div>';
+      list.appendChild(empty);
+      return;
+    }
+
+    const fxSide = getFxSide();
+    const flashAnim = fxSide === 'left' ? 'card-flash-left' : 'card-flash-right';
+    const flashReadAnim = fxSide === 'left' ? 'card-flash-read-left' : 'card-flash-read-right';
+    const revealAnim = fxSide === 'left' ? 'slot-reveal-left' : 'slot-reveal-right';
+
+    state.items.forEach((item, idx) => {
+      const wrap = document.createElement('div');
+      wrap.className = `notif-card-wrap ${item.read ? 'is-read' : ''}`;
+      wrap.dataset.id = item.id;
+
+      if (withStagger && !state.reducedMotion) {
+        wrap.classList.add('card-stagger');
+        wrap.style.setProperty('--stagger-anim', flashAnim);
+        wrap.style.setProperty('--stagger-anim-read', flashReadAnim);
+        wrap.style.setProperty('--stagger-delay', `${ms(150 + Math.min(idx, 5) * 55)}ms`);
+      } else if (revealTopOnly && idx === 0 && !state.reducedMotion) {
+        wrap.classList.add('card-slot-reveal');
+        wrap.style.setProperty('--reveal-anim', revealAnim);
+      }
+
+      const toneClass = item.read ? 'is-read' : (item.kind === 'approval' ? 'tone-caution' : 'tone-unread');
+      const codeText = item.read
+        ? (item.kind === 'approval' ? 'READ // 待审批' : 'READ // 已完成')
+        : (item.kind === 'approval' ? 'CAUTION // 待审批' : 'RI // 已完成');
+      const toggleLabel = item.read ? '↺ 未读' : '✓ 已读';
+      const ribbonTone = item.kind === 'approval' ? '' : 'tone-info';
+      const ticksLabel = item.isCmd ? 'CMD' : 'LOG';
+
+      wrap.innerHTML = `
+        <div class="notif-card ${toneClass}">
+          <div class="notif-card-inner">
+            <div class="card-rail"></div>
+            <div class="card-top">
+              <span class="card-code">${codeText}</span>
+              <span class="card-top-right">
+                <span class="card-time">${item.time}</span>
+                <button class="card-dismiss" title="清除该条">×</button>
+              </span>
+            </div>
+            <div class="card-main">
+              <div class="card-title"></div>
+              <div class="${item.isCmd ? 'cmd-strip' : 'card-body'}"></div>
+              <div class="mini-reticles"><i class="tl"></i><i class="tr"></i><i class="bl"></i><i class="br"></i></div>
+            </div>
+            <div class="card-foot">
+              <span class="card-log-ticks">${ticksLabel}</span>
+              <button class="card-read-btn">${toggleLabel}</button>
+              <div class="jump-ribbon ${ribbonTone}">↵ CTRL+K // 正在跳转</div>
+            </div>
+            <div class="sheen-layer"></div>
+            <div class="card-hover-bar"></div>
+          </div>
+        </div>
+      `;
+
+      wrap.querySelector('.card-title').textContent = item.title;
+      wrap.querySelector(item.isCmd ? '.cmd-strip' : '.card-body').textContent = item.body;
+
+      wrap.querySelector('.card-dismiss').addEventListener('click', (e) => {
+        e.stopPropagation();
+        dismissCardWithFx(item.id, wrap);
+      });
+
+      /* In-place smooth read/unread toggle (no innerHTML rebuild) */
+      wrap.querySelector('.card-read-btn').addEventListener('click', (e) => {
+        e.stopPropagation();
+        const prevUnread = unreadItems().length;
+        item.read = !item.read;
+        applyCardStateInPlace(wrap, item);
+        syncExpandedHeaderMeta();
+        triggerHeaderCountTick(prevUnread);
+        logAction(`${item.read ? '标为已读' : '标回未读'} · ${item.title}`);
+      });
+
+      wrap.querySelector('.notif-card').addEventListener('click', (e) => {
+        e.stopPropagation();
+        triggerExpandedCardJump(item, wrap);
+      });
+
+      list.appendChild(wrap);
+    });
+  }
+
+  function applyShellDimensions() {
+    const d = DIMS[state.dock];
+    let w, h;
+    if (state.view === 'silent') {
+      w = d.silent.w;
+      h = d.silent.h;
+    } else if (state.view === 'standby') {
+      w = d.standby.w;
+      h = d.standby.h;
+    } else if (state.view === 'peek') {
+      w = d.peekW;
+      h = measurePeekHeight();
+    } else {
+      w = d.expanded.w;
+      h = d.expanded.h;
+    }
+
+    el.shell.style.width = `${w}px`;
+    el.shell.style.height = `${h}px`;
+    el.teleSize.textContent = `${w} × ${h} px`;
+  }
+
+  function syncControlButtons() {
+    document.querySelectorAll('[data-dock-btn]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.dockBtn === state.dock);
+    });
+    document.querySelectorAll('[data-state-btn]').forEach(btn => {
+      btn.classList.toggle('active-blue', btn.dataset.stateBtn === state.view);
+    });
+    document.querySelectorAll('[data-shutter-btn]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.shutterBtn === state.shutterStyle);
+    });
+    el.btnReducedMotion.classList.toggle('active', state.reducedMotion);
+    el.teleState.textContent = state.view;
+    el.teleDock.textContent = state.dock;
+
+    el.seamWarnText.textContent = state.dock === 'top'
+      ? `↑ 贴上靠右对齐 · 防跨屏误触驻留: ${state.topDwellMs}ms`
+      : `副屏 1112×834 · rcWork 高度 786px · 任务栏 48px`;
+  }
+
+  function renderAll(withStagger = false, revealTopOnly = false) {
+    el.shell.dataset.dock = state.dock;
+    el.shell.dataset.fxSide = getFxSide();
+    el.shell.dataset.state = state.view;
+    el.shell.dataset.tone = getShellTone();
+
+    el.silentView.classList.toggle('is-active', state.view === 'silent');
+    el.standbyView.classList.toggle('is-active', state.view === 'standby');
+    el.peekView.classList.toggle('is-active', state.view === 'peek');
+    el.expView.classList.toggle('is-active', state.view === 'expanded');
+
+    renderStandby();
+    if (state.view === 'peek') renderPeekContent();
+    if (state.view === 'expanded') renderExpanded(withStagger, revealTopOnly);
+
+    applyShellDimensions();
+    syncControlButtons();
+    requestEngineTick();
+  }
+
+  /* =====================================================================
+   *  State Transitions & Clean Single-Reveal Collapse Choreography
+   * ===================================================================== */
+  function restState() {
+    return unreadItems().length > 0 ? 'standby' : 'silent';
+  }
+
+  function transitionTo(nextView, opts = {}) {
+    clearPendingTransitions();
+    const prev = state.view;
+    state.dwellActive = false;
+    state.silentGraceUntil = 0;
+    el.silentDwellBar.style.transform = 'scaleX(0)';
+
+    if (opts.noMorph) el.shell.classList.add('no-morph');
+
+    const isWaking = prev === 'silent' && nextView === 'standby';
+    const isCollapsing =
+      (prev === 'expanded' && nextView !== 'expanded') ||
+      (prev === 'peek' && (nextView === 'standby' || nextView === 'silent')) ||
+      (prev === 'standby' && nextView === 'silent');
+
+    el.shell.classList.toggle('is-waking', isWaking);
+    el.shell.classList.toggle('is-collapsing', isCollapsing);
+
+    state.view = nextView;
+
+    if (nextView === 'peek') {
+      if (!state.items.some(i => i.id === state.peekItemId)) {
+        const firstUnread = unreadItems()[0] || state.items[0];
+        if (!firstUnread) {
+          state.view = 'silent';
+        } else {
+          state.peekItemId = firstUnread.id;
+        }
+      }
+      if (state.view === 'peek') {
+        state.peekRemainingMs = PEEK_DURATION_MS;
+        state.peekLastTs = 0;
+        state.peekHoverHold = state.pointerInsideShell;
+      }
+    }
+
+    const stagger = nextView === 'expanded' && prev !== 'expanded';
+    const capturedOrigin = (nextView === 'expanded' || nextView === 'peek')
+      ? captureClickInTargetStage(opts.clickEvent, nextView)
+      : null;
+    if (capturedOrigin) state.lastExpandOrigin = capturedOrigin;
+
+    renderAll(stagger, false);
+    applyShutterPalette();
+
+    if (opts.noMorph) {
+      void el.shell.offsetWidth;
+      el.shell.classList.remove('no-morph');
+    }
+
+    if (nextView === 'expanded' && (opts.fx === 'expand' || prev !== 'expanded')) {
+      playExpandFx('expanded', capturedOrigin);
+    } else if (nextView === 'peek' && (opts.fx === 'expand' || prev !== 'peek')) {
+      playExpandFx('peek', capturedOrigin);
+    } else if (isWaking || opts.fx === 'wake') {
+      playStandbyWakeClip();
+    } else if (nextView === 'standby' && opts.fx === 'settle') {
+      playStandbyWakeClip();
+    }
+  }
+
+  /* Fixed Collapse Sequence (ZERO double-flash, ZERO empty-box gap):
+   * t = 0ms  : active view pulls briskly toward docked wall (125ms) + reverse blade (240ms)
+   * t = 80ms : shell begins smooth morph to rest dimensions (230ms, opacity ALWAYS 1)
+   *            active view hides behind blade; target rest view stays hidden (is-pending-reveal)
+   * t = 195ms: target rest view activates with a SINGLE clean directional clip-path wipe (180ms)
+   */
+  function collapseToRest(reason) {
+    if (state.busyLock) return;
+    const target = restState();
+    if (state.view === target) return;
+
+    if (state.reducedMotion) {
+      transitionTo(target, { noMorph: true });
+      if (reason === 'dismiss') logAction('已忽略通知并收回贴边');
+      return;
+    }
+
+    state.busyLock = true;
+    state.peekLastTs = 0;
+
+    const activeView = state.view === 'expanded' ? el.expView : (state.view === 'peek' ? el.peekView : null);
+    const targetViewEl = target === 'standby' ? el.standbyView : el.silentView;
+
+    const prevView = state.view;
+    if (activeView) activeView.classList.add('is-retreating');
+    playCloseBlade(prevView);
+    markFxWindow(ms(410));
+
+    scheduleTimeout(() => {
+      if (activeView) activeView.classList.remove('is-retreating');
+      targetViewEl.classList.add('is-pending-reveal');
+      state.view = target;
+      el.shell.classList.remove('is-waking');
+      el.shell.classList.add('is-collapsing');
+      renderAll(false);
+      if (reason === 'dismiss') logAction('已忽略通知并收回贴边');
+
+      scheduleTimeout(() => {
+        targetViewEl.classList.remove('is-pending-reveal');
+        if (target === 'standby' && state.view === 'standby') {
+          playStandbyWakeClip();
+        }
+        state.busyLock = false;
+        requestEngineTick();
+      }, ms(115));
+    }, ms(80));
+  }
+
+  /* Clean Silent Return from Hover-Woken Standby (0 unread) */
+  function collapseStandbyToSilent() {
+    if (state.busyLock || state.view !== 'standby') return;
+    if (state.reducedMotion) {
+      transitionTo('silent', { noMorph: true });
+      return;
+    }
+    state.busyLock = true;
+    el.standbyView.classList.remove('play-wake-clip');
+    restartClass(el.standbyView, 'play-retract-clip');
+    el.silentView.classList.add('is-pending-reveal');
+    el.shell.classList.remove('is-waking');
+    el.shell.classList.add('is-collapsing');
+    markFxWindow(ms(290));
+
+    scheduleTimeout(() => {
+      state.view = 'silent';
+      el.standbyView.classList.remove('play-retract-clip');
+      renderAll(false);
+      el.silentView.classList.add('is-pending-reveal');
+
+      scheduleTimeout(() => {
+        el.silentView.classList.remove('is-pending-reveal');
+        state.busyLock = false;
+        requestEngineTick();
+      }, ms(95));
+    }, ms(45));
+  }
+
+  function showJumpDesktopFeedback(item) {
+    window.clearTimeout(state.jumpBannerTimer);
+    el.jumpBannerText.textContent = state.autoJump
+      ? `Ctrl+K → ${item.title}`
+      : `已标为已读（自动跳转已关闭）· ${item.title}`;
+    el.jumpBanner.classList.add('visible');
+    state.jumpBannerTimer = window.setTimeout(() => {
+      el.jumpBanner.classList.remove('visible');
+    }, 2400);
+  }
+
+  /* Peek Click Jump: LOCK + ribbon + lock frame + sheen (330ms) -> body retract (110ms) -> collapseToRest */
+  function triggerPeekJump() {
+    if (state.busyLock || state.view !== 'peek') return;
+    const item = state.items.find(i => i.id === state.peekItemId);
+    if (!item) return;
+
+    state.busyLock = true;
+    state.peekHoverHold = true;
+    renderPeekTimer('LOCK');
+
+    el.peekRibbon.textContent = '↵ CTRL+K // 正在跳转';
+    el.peekRibbon.classList.remove('tone-muted');
+    el.peekRibbon.classList.toggle('tone-info', item.kind !== 'approval');
+    el.peekRibbon.classList.add('is-visible');
+    playJumpLockReticles();
+    playPeekSheen();
+
+    const holdMs = state.reducedMotion ? 90 : ms(330);
+    const retractMs = state.reducedMotion ? 0 : ms(110);
+
+    scheduleTimeout(() => {
+      item.read = true;
+      showJumpDesktopFeedback(item);
+      logAction(`Peek 跳转 → ${item.title}`);
+
+      if (retractMs === 0) {
+        el.peekRibbon.classList.remove('is-visible');
+        el.reticles.className = '';
+        state.busyLock = false;
+        collapseToRest('jump');
+        return;
+      }
+
+      restartClass(el.peekBody, 'is-body-retract');
+      scheduleTimeout(() => {
+        el.peekBody.classList.remove('is-body-retract');
+        el.peekRibbon.classList.remove('is-visible');
+        el.reticles.className = '';
+        state.busyLock = false;
+        collapseToRest('jump');
+      }, retractMs);
+    }, holdMs);
+  }
+
+  /* Distinct Peek Disappear Micro-Confirmations: read / dismiss / timeout */
+  function triggerPeekDisappear(mode) {
+    if (state.busyLock || state.view !== 'peek') return;
+    const item = state.items.find(i => i.id === state.peekItemId);
+    state.busyLock = true;
+    state.peekHoverHold = true;
+    state.peekLastTs = 0;
+
+    const cfg = {
+      read:    { text: '✓ READ // 已标为已读',     tone: 'tone-info',  ms: 180, log: 'Peek 标为已读 → 方向回收' },
+      dismiss: { text: '× DISMISSED // 已忽略',    tone: 'tone-muted', ms: 160, log: 'Peek 忽略单条 → 方向回收' },
+      timeout: { text: 'TIMEOUT // 自动收回',      tone: 'tone-muted', ms: 150, log: 'Peek 倒计时结束 → 方向回收' },
+    }[mode];
+
+    el.peekRibbon.textContent = cfg.text;
+    el.peekRibbon.classList.remove('tone-info', 'tone-muted');
+    el.peekRibbon.classList.add(cfg.tone, 'is-visible');
+    markFxWindow(ms(cfg.ms + 300));
+
+    const delay = state.reducedMotion ? 0 : ms(cfg.ms);
+    scheduleTimeout(() => {
+      if (mode === 'read' && item) item.read = true;
+      if (mode === 'dismiss' && item) state.items = state.items.filter(i => i.id !== item.id);
+      logAction(cfg.log);
+      el.peekRibbon.classList.remove('is-visible', 'tone-info', 'tone-muted');
+      state.busyLock = false;
+      collapseToRest(mode);
+    }, delay);
+  }
+
+  /* Expanded Card Click Jump: sibling recession + card lock-on + ribbon (340ms) -> retract (120ms) -> collapse */
+  function triggerExpandedCardJump(item, wrapEl) {
+    if (state.busyLock || state.view !== 'expanded') return;
+    state.busyLock = true;
+
+    el.expList.classList.add('is-jumping');
+    wrapEl.classList.add('is-jump-target');
+    const ribbon = wrapEl.querySelector('.jump-ribbon');
+    const sheen = wrapEl.querySelector('.sheen-layer');
+    if (ribbon) ribbon.classList.add('is-visible');
+    if (sheen && !state.reducedMotion) restartClass(sheen, 'play-sheen');
+    playJumpLockReticles();
+
+    const lockMs = state.reducedMotion ? 90 : ms(340);
+    const retractMs = state.reducedMotion ? 0 : ms(120);
+
+    scheduleTimeout(() => {
+      item.read = true;
+      showJumpDesktopFeedback(item);
+      logAction(`展开态跳转 → ${item.title}`);
+
+      if (retractMs === 0) {
+        el.expList.classList.remove('is-jumping');
+        el.reticles.className = '';
+        state.busyLock = false;
+        collapseToRest('jump');
+        return;
+      }
+
+      wrapEl.classList.add('is-jump-retract');
+      scheduleTimeout(() => {
+        el.expList.classList.remove('is-jumping');
+        el.reticles.className = '';
+        state.busyLock = false;
+        collapseToRest('jump');
+      }, retractMs);
+    }, lockMs);
+  }
+
+  /* Two-phase single-card dismiss */
+  function dismissCardWithFx(itemId, wrapEl) {
+    if (state.busyLock) return;
+    const prevUnread = unreadItems().length;
+    const removeNow = () => {
+      state.items = state.items.filter(i => i.id !== itemId);
+      logAction('已清除单条通知');
+      syncExpandedHeaderMeta();
+      triggerHeaderCountTick(prevUnread);
+      if (state.items.length === 0) {
+        renderExpanded(false);
+      } else {
+        wrapEl.remove();
+      }
+    };
+    if (state.reducedMotion) {
+      removeNow();
+      return;
+    }
+    wrapEl.classList.add(`is-removing-${state.dock}`);
+    markFxWindow(ms(320));
+    scheduleTimeout(() => {
+      wrapEl.classList.add('is-collapsing-gap');
+      scheduleTimeout(removeNow, ms(155));
+    }, ms(150));
+  }
+
+  /* Staggered sweep-out clear inside Expanded panel */
+  function clearAllInExpandedWithFx() {
+    if (state.busyLock || state.items.length === 0) return;
+    const prevUnread = unreadItems().length;
+    if (state.reducedMotion) {
+      state.items = [];
+      logAction('已清空通知列表');
+      renderExpanded(false);
+      triggerHeaderCountTick(prevUnread);
+      return;
+    }
+    state.busyLock = true;
+    const cards = Array.from(el.expList.querySelectorAll('.notif-card-wrap'));
+    const cls = `is-removing-${state.dock}`;
+    cards.forEach((c, idx) => {
+      scheduleTimeout(() => {
+        c.classList.add(cls);
+      }, ms(idx * 35));
+    });
+    const totalMs = ms(cards.length * 35 + 165);
+    markFxWindow(totalMs + ms(40));
+    scheduleTimeout(() => {
+      state.items = [];
+      state.busyLock = false;
+      logAction('已清空通知列表');
+      renderExpanded(false);
+      triggerHeaderCountTick(prevUnread);
+    }, totalMs);
+  }
+
+  function pushSimulatedNotif(kind) {
+    const pool = SIM_POOL[kind];
+    const tpl = pool[state.simSeq % pool.length];
+    state.simSeq += 1;
+    const item = {
+      id: `sim-${state.simSeq}`,
+      kind,
+      title: tpl.title,
+      body: tpl.body,
+      isCmd: tpl.isCmd,
+      time: '刚刚',
+      read: false,
+    };
+    const prevUnread = unreadItems().length;
+    state.items.unshift(item);
+    state.peekItemId = item.id;
+
+    if (state.view === 'expanded') {
+      logAction(`新${kind === 'approval' ? '待审批' : '完成'}到达 → 光学闪现插入列表顶部`);
+      renderAll(false, true);
+      triggerHeaderCountTick(prevUnread);
+      markFxWindow(ms(440));
+      return;
+    }
+
+    logAction(`新${kind === 'approval' ? '待审批' : '完成'}到达 → 弹出单张 Peek 横幅`);
+    transitionTo('peek', { fx: 'expand' });
+  }
+
+  /* =====================================================================
+   *  Event Bindings
+   * ===================================================================== */
+  document.querySelectorAll('[data-dock-btn]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.dock = btn.dataset.dockBtn;
+      logAction(`切换停靠边 → ${state.dock}`);
+      transitionTo(state.view, { noMorph: true });
+    });
+  });
+
+  document.querySelectorAll('[data-state-btn]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const target = btn.dataset.stateBtn;
+      if (target === 'peek' && state.items.length === 0) {
+        pushSimulatedNotif('approval');
+        return;
+      }
+      logAction(`切换状态 → ${target}`);
+      transitionTo(target, { fx: target === 'expanded' || target === 'peek' ? 'expand' : (target === 'standby' ? 'wake' : 'collapse') });
+    });
+  });
+
+  document.getElementById('btn-push-approval').addEventListener('click', () => pushSimulatedNotif('approval'));
+  document.getElementById('btn-push-finished').addEventListener('click', () => pushSimulatedNotif('finished'));
+
+  document.getElementById('btn-clear-zero').addEventListener('click', () => {
+    state.items = [];
+    logAction('清空全部通知 (0 未读) → 收回静默隐边');
+    if (state.view === 'expanded' || state.view === 'peek') {
+      collapseToRest('clear');
+    } else if (state.view === 'standby') {
+      collapseStandbyToSilent();
+    } else {
+      transitionTo('silent', { fx: 'collapse' });
+    }
+  });
+
+  document.getElementById('btn-reset-demo').addEventListener('click', () => {
+    state.items = createInitialItems();
+    state.peekItemId = 'n-1';
+    logAction('已重置演示数据');
+    transitionTo('standby', { fx: 'wake' });
+  });
+
+  document.querySelectorAll('[data-shutter-btn]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.shutterStyle = btn.dataset.shutterBtn;
+      const p = applyShutterPalette();
+      syncControlButtons();
+      if (state.view === 'expanded' || state.view === 'peek') {
+        playExpandFx(state.view, state.lastExpandOrigin);
+        logAction(`刷光配色 → ${p.label}（已重播当前 ${state.view} 视图）`);
+      } else {
+        logAction(`刷光配色 → ${p.label}（点击贴边展开或点「↻ 重播」查看）`);
+      }
+    });
+  });
+
+  document.getElementById('btn-replay-shutter').addEventListener('click', () => {
+    if (state.view === 'expanded' || state.view === 'peek') {
+      const p = applyShutterPalette();
+      if (state.view === 'expanded') renderExpanded(true);
+      playExpandFx(state.view, state.lastExpandOrigin);
+      logAction(`重播展开特效 → ${p.label} · 35° · ${getFxSide() === 'left' ? '左→右' : '右→左'} · ${(1 / state.motionScale).toFixed(3).replace(/\.?0+$/, '')}×`);
+    } else {
+      logAction('重播展开特效 → 自动展开面板并演示');
+      transitionTo('expanded', { fx: 'expand' });
+    }
+  });
+
+  el.btnReducedMotion.addEventListener('click', () => {
+    state.reducedMotion = !state.reducedMotion;
+    el.root.dataset.reducedMotion = String(state.reducedMotion);
+    logAction(`减弱动效: ${state.reducedMotion ? '开启' : '关闭'}`);
+    renderAll(false);
+  });
+
+  el.selDwell.addEventListener('change', () => {
+    state.topDwellMs = Number(el.selDwell.value) || 0;
+    logAction(`贴上防误触驻留延迟 → ${state.topDwellMs}ms`);
+    syncControlButtons();
+  });
+
+  el.selSpeed.addEventListener('change', () => {
+    state.motionScale = Number(el.selSpeed.value) || 1;
+    el.root.style.setProperty('--motion-scale', String(state.motionScale));
+    const speedLabel = (1 / state.motionScale).toFixed(3).replace(/\.?0+$/, '');
+    logAction(`动效倍速 → ${speedLabel}×（CSS 与 JS 同步缩放）`);
+  });
+
+  el.btnBgToggle.addEventListener('click', () => {
+    state.bgMode = state.bgMode === 'dark' ? 'light' : 'dark';
+    el.monitor.dataset.bg = state.bgMode;
+    el.btnBgToggle.textContent = `桌面: ${state.bgMode === 'dark' ? '深色壁纸' : '浅色窗口'}`;
+    logAction(`桌面背景 → ${state.bgMode === 'dark' ? '深色壁纸' : '浅色窗口'}`);
+  });
+
+  el.btnScaleToggle.addEventListener('click', () => {
+    state.scaleMode = state.scaleMode === 'fit' ? 'native' : 'fit';
+    updateViewportScale();
+    logAction(`画布缩放 → ${state.scaleMode === 'fit' ? '自适应' : '1:1 原尺寸 1112×834'}`);
+  });
+
+  el.shell.addEventListener('mouseenter', () => {
+    state.pointerInsideShell = true;
+    state.silentGraceUntil = 0;
+
+    if (state.view === 'peek' && !state.busyLock) {
+      state.peekHoverHold = true;
+      renderPeekTimer();
+      requestEngineTick();
+      return;
+    }
+
+    if (state.view === 'silent' && !state.busyLock) {
+      const dwell = state.dock === 'top' ? state.topDwellMs : 0;
+      if (dwell > 0) {
+        state.dwellActive = true;
+        state.dwellStartTs = performance.now();
+        state.dwellDurationMs = dwell;
+        logAction(`触碰顶边静默条 → 驻留计时 ${dwell}ms...`);
+        requestEngineTick();
+      } else {
+        transitionTo('standby', { fx: 'wake' });
+      }
+    }
+  });
+
+  el.shell.addEventListener('mouseleave', () => {
+    state.pointerInsideShell = false;
+
+    if (state.dwellActive) {
+      state.dwellActive = false;
+      el.silentDwellBar.style.transform = 'scaleX(0)';
+      logAction('驻留未满移开鼠标 → 已拦截跨屏误触');
+      requestEngineTick();
+    }
+
+    if (state.view === 'peek' && !state.busyLock) {
+      state.peekHoverHold = false;
+      state.peekLastTs = 0;
+      renderPeekTimer();
+      requestEngineTick();
+      return;
+    }
+
+    if (state.view === 'standby' && unreadItems().length === 0 && !state.busyLock) {
+      state.silentGraceUntil = performance.now() + SILENT_RETURN_GRACE_MS;
+      requestEngineTick();
+    }
+  });
+
+  el.shell.addEventListener('click', (e) => e.stopPropagation());
+
+  el.silentView.addEventListener('click', (e) => {
+    e.stopPropagation();
+    logAction('点击隐边条 → 从点击角刷光展开面板');
+    transitionTo('expanded', { fx: 'expand', clickEvent: e });
+  });
+
+  el.standbyView.addEventListener('click', (e) => {
+    e.stopPropagation();
+    logAction('点击贴边把手 → 从点击角刷光展开面板');
+    transitionTo('expanded', { fx: 'expand', clickEvent: e });
+  });
+
+  el.peekBody.addEventListener('click', (e) => {
+    e.stopPropagation();
+    triggerPeekJump();
+  });
+
+  el.peekCloseBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    triggerPeekDisappear('dismiss');
+  });
+
+  el.peekReadBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    triggerPeekDisappear('read');
+  });
+
+  el.peekExpandBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    logAction('从 Peek 横幅一体形变展开完整面板');
+    transitionTo('expanded', { fx: 'expand', clickEvent: e });
+  });
+
+  el.expHeader.addEventListener('click', (e) => {
+    e.stopPropagation();
+    logAction('点击标题栏收起 → 反向刷光回收');
+    collapseToRest('manual');
+  });
+  el.expHeader.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      e.stopPropagation();
+      logAction('点击标题栏收起 → 反向刷光回收');
+      collapseToRest('manual');
+    }
+  });
+
+  el.btnAutoJump.addEventListener('click', (e) => {
+    e.stopPropagation();
+    state.autoJump = !state.autoJump;
+    el.btnAutoJump.classList.toggle('is-on', state.autoJump);
+    logAction(`Ctrl+K 自动跳转: ${state.autoJump ? '开启' : '关闭'}`);
+  });
+
+  el.btnPeekAutoHide.addEventListener('click', (e) => {
+    e.stopPropagation();
+    state.peekAutoHide = !state.peekAutoHide;
+    el.btnPeekAutoHide.classList.toggle('is-on', state.peekAutoHide);
+    if (state.view === 'peek') {
+      state.peekLastTs = 0;
+      renderPeekTimer();
+    }
+    requestEngineTick();
+    logAction(state.peekAutoHide
+      ? 'Peek 自动隐藏: 开启（6.0s 自动收回）'
+      : 'Peek 自动隐藏: 关闭（横幅常驻 PIN，静止 0% CPU）');
+  });
+
+  el.btnMarkAllRead.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const prevUnread = unreadItems().length;
+    if (prevUnread === 0) return;
+    state.items.forEach(i => { i.read = true; });
+    el.expList.querySelectorAll('.notif-card-wrap').forEach(wrap => {
+      const item = state.items.find(i => i.id === wrap.dataset.id);
+      if (item) applyCardStateInPlace(wrap, item);
+    });
+    syncExpandedHeaderMeta();
+    triggerHeaderCountTick(prevUnread);
+    logAction('已将全部通知标为已读');
+  });
+
+  el.btnClearAll.addEventListener('click', (e) => {
+    e.stopPropagation();
+    clearAllInExpandedWithFx();
+  });
+
+  el.desktop.addEventListener('click', () => {
+    if (state.view === 'expanded' && !state.busyLock) {
+      logAction('点击桌面空白处 → 反向快门回收');
+      collapseToRest('blank');
+    }
+  });
+
+  el.trayToggleBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (state.view === 'expanded') {
+      logAction('托盘点击 → 反向快门回收');
+      collapseToRest('tray');
+    } else {
+      logAction('托盘点击 → 展开面板');
+      transitionTo('expanded', { fx: 'expand' });
+    }
+  });
+
+  window.addEventListener('resize', updateViewportScale);
+
+  /* =====================================================================
+   *  Init
+   * ===================================================================== */
+  el.root.dataset.reducedMotion = String(state.reducedMotion);
+  updateViewportScale();
+  renderAll(false);
+})();
+</script>
+</body>
+</html>
